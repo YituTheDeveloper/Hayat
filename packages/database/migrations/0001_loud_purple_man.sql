@@ -1,0 +1,3 @@
+ALTER TABLE "leave_allocations" DROP CONSTRAINT "leave_allocations_balance_check";--> statement-breakpoint
+ALTER TABLE "leave_allocations" ADD COLUMN "adjusted_days" numeric(8, 2) DEFAULT '0.00' NOT NULL;--> statement-breakpoint
+ALTER TABLE "leave_allocations" ADD CONSTRAINT "leave_allocations_balance_check" CHECK ("leave_allocations"."remaining_days" = "leave_allocations"."original_days" + "leave_allocations"."adjusted_days" - "leave_allocations"."used_days" - "leave_allocations"."expired_days");

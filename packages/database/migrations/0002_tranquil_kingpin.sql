@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "leave_request_approvals_request_stage_unique" ON "leave_request_approvals" USING btree ("request_id","stage");

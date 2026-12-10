@@ -1,0 +1,19 @@
+{
+  "name": "@hayat/web",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname localhost --port 3000",
+    "build": "next build",
+    "start": "next start --hostname localhost --port 3000"
+  },
+  "dependencies": {
+    "@hayat/ethiopian-calendar": "workspace:*",
+    "@hayat/shared": "workspace:*",
+    "lucide-react": "latest",
+    "@tailwindcss/postcss": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "next": "16.5.1",
+    "react": "latest",
+    "react-dom": "latest"
+  }
+}

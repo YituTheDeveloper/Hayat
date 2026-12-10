@@ -1,0 +1,26 @@
+node_modules/
+**/node_modules/
+.next/
+**/.next/
+dist/
+**/dist/
+coverage/
+.turbo/
+.tools/
+.pnpm-store/
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.log
+
+
+# Build output and local TypeScript caches
+**/build/
+*.tsbuildinfo
+
+docs/Marbel_Worku_Annual_Leave_Schedule.docx
+public/Marbel_Worku_Annual_Leave_Schedule.docx
+**/build

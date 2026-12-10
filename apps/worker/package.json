@@ -1,0 +1,25 @@
+{
+  "name": "@hayat/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsc -p tsconfig.build.json && concurrently -k -n compile,worker \"tsc -p tsconfig.build.json --watch\" \"node --watch dist/main.js\"",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@hayat/database": "workspace:*",
+    "@hayat/ethiopian-calendar": "workspace:*",
+    "@hayat/shared": "workspace:*",
+    "@nestjs/common": "12.6.3",
+    "@nestjs/config": "latest",
+    "@nestjs/core": "12.6.3",
+    "@nestjs/schedule": "latest",
+    "drizzle-orm": "latest",
+    "pg": "latest",
+    "pg-boss": "latest",
+    "pg": "latest",
+    "reflect-metadata": "latest",
+    "rxjs": "latest"
+  }
+}

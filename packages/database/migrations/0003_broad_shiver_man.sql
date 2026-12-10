@@ -1,0 +1,1 @@
+ALTER TABLE "leave_requests" ADD COLUMN "approval_stages" jsonb DEFAULT '["DEPARTMENT","HR","FINAL"]'::jsonb NOT NULL;

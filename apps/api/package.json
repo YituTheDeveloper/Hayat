@@ -1,0 +1,43 @@
+{
+  "name": "@hayat/api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsc -p tsconfig.build.json && concurrently -k -n compile,api \"tsc -p tsconfig.build.json --watch\" \"node --watch dist/main.js\"",
+    "start:dev": "tsc -p tsconfig.build.json && concurrently -k -n compile,api \"tsc -p tsconfig.build.json --watch\" \"node --watch dist/main.js\"",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@hayat/database": "workspace:*",
+    "@hayat/ethiopian-calendar": "workspace:*",
+    "@hayat/shared": "workspace:*",
+    "@aws-sdk/client-s3": "latest",
+    "@aws-sdk/s3-request-presigner": "latest",
+    "@nestjs/common": "12.6.3",
+    "@nestjs/config": "latest",
+    "@nestjs/core": "12.6.3",
+    "@nestjs/jwt": "latest",
+    "@nestjs/passport": "latest",
+    "@nestjs/platform-express": "12.6.3",
+    "@nestjs/swagger": "latest",
+    "@nestjs/throttler": "latest",
+    "class-transformer": "latest",
+    "class-validator": "latest",
+    "cookie-parser": "latest",
+    "drizzle-orm": "latest",
+    "exceljs": "latest",
+    "file-type": "latest",
+    "multer": "latest",
+    "helmet": "latest",
+    "passport": "latest",
+    "passport-jwt": "latest",
+    "pdfkit": "latest",
+    "pg": "latest",
+    "reflect-metadata": "latest",
+    "rxjs": "latest"
+  },
+  "devDependencies": {
+    "@types/multer": "latest"
+  }
+}
