@@ -27,6 +27,7 @@
     "db:seed": "node scripts/seed-super-admin.mjs",
     "db:seed:demo": "node scripts/seed-demo-data.mjs",
     "db:seed:scenarios": "node scripts/seed-scenario-data.mjs",
+    "db:rebuild:leave-qa": "node scripts/rebuild-annual-leave-qa.mjs",
     "db:reset": "node scripts/reset-data.mjs",
     "test": "node --test packages/ethiopian-calendar/dist/index.test.js && vitest run packages/shared/src/index.test.ts"
   },

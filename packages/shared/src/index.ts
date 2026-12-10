@@ -20,7 +20,7 @@ export type LeaveRequestStatus =
   | "CANCELLED"
   | "COMPLETED";
 export type CertificateVerificationStatus = "PENDING" | "VERIFIED" | "REJECTED" | "EXPIRED";
-export type EntitlementSchedule = "PROGRESSIVE_16_17_18" | "TABLE_16_16_16";
+export type EntitlementSchedule = "PROGRESSIVE_16_17_18";
 export type CertificateCategory =
   | "EDUCATION"
   | "PROFESSIONAL_LICENSE"
@@ -32,18 +32,11 @@ export const DEFAULT_WEEKLY_REST_DAYS = [0, 6] as const;
 export const DEFAULT_EXPIRATION_YEARS = 2;
 export const DEFAULT_ENTITLEMENT_SCHEDULE: EntitlementSchedule = "PROGRESSIVE_16_17_18";
 
-export function entitlementForServiceYear(
-  serviceYear: number,
-  schedule: EntitlementSchedule = DEFAULT_ENTITLEMENT_SCHEDULE,
-): number {
+export function entitlementForServiceYear(serviceYear: number): number {
   if (!Number.isInteger(serviceYear) || serviceYear < 1) {
     throw new RangeError("Service year must be a positive integer.");
   }
-  if (schedule === "TABLE_16_16_16") {
-    return serviceYear <= 3 ? 16 : serviceYear + 13;
-  }
-  // New algorithm: 16 + floor((serviceYear - 1) / 2)
-  // This increases entitlement by 1 day every 2 completed service years
+  // 16 days after the first completed year; add one day per two years thereafter.
   return 16 + Math.floor((serviceYear - 1) / 2);
 }
 
@@ -79,8 +72,8 @@ export function allocateFifoReservations(
   usableThrough: string,
 ): { reservations: FifoReservation[]; uncoveredDays: number } {
   if (!Number.isFinite(requestedDays) || requestedDays <= 0) throw new RangeError("Requested leave days must be greater than zero.");
-  const candidates = allocations.filter((row) => (row.active ?? true) && row.expiresOn > usableThrough)
-    .slice().sort((a, b) => a.earnedDate.localeCompare(b.earnedDate));
+  const candidates = allocations.filter((row) => (row.active ?? true) && row.earnedDate <= usableThrough && row.expiresOn > usableThrough)
+    .slice().sort((a, b) => a.earnedDate.localeCompare(b.earnedDate)).slice(-2);
   const reservations: FifoReservation[] = [];
   let remaining = Math.round(requestedDays * 100) / 100;
   for (const allocation of candidates) {
@@ -184,8 +177,6 @@ export function computeLeaveBucketStatus(params: {
 export function generateEntitlementBuckets(
   joiningDateEt: EthiopianDate,
   asOfEt: EthiopianDate,
-  expirationYears = DEFAULT_EXPIRATION_YEARS,
-  schedule: EntitlementSchedule = DEFAULT_ENTITLEMENT_SCHEDULE,
 ): LeaveBucket[] {
   const completedYears = completedEthiopianServiceYears(joiningDateEt, asOfEt);
   const buckets: LeaveBucket[] = [];
@@ -193,8 +184,8 @@ export function generateEntitlementBuckets(
     const earningStartEt = addEthiopianYears(joiningDateEt, serviceYear - 1);
     const earningEndEt = addEthiopianYears(joiningDateEt, serviceYear);
     const availableFromEt = earningEndEt;
-    const expiryEt = addEthiopianYears(availableFromEt, expirationYears);
-    const entitlementDays = entitlementForServiceYear(serviceYear, schedule);
+    const expiryEt = addEthiopianYears(availableFromEt, DEFAULT_EXPIRATION_YEARS);
+    const entitlementDays = entitlementForServiceYear(serviceYear);
     const expired = isExpiredOn(expiryEt, asOfEt);
     buckets.push({
       serviceYear,
@@ -231,7 +222,7 @@ export function consumeLeaveFromBuckets(
       remainingDays: bucket.remainingDays,
       reservedDays: 0,
       active: true,
-    }));
+    })).sort((a, b) => a.earnedDate.localeCompare(b.earnedDate)).slice(-2);
   const planned = allocateFifoReservations(daysToTake, fifoInputs, asOfGregorian);
   for (const reservation of planned.reservations) {
     const bucket = buckets.find((item) => String(item.serviceYear) === reservation.allocationId);
@@ -262,7 +253,8 @@ export function summarizeLeaveBuckets(buckets: readonly LeaveBucket[], asOfEt: E
   const activeBuckets = buckets
     .filter((bucket) => bucket.status !== "EXPIRED" && bucket.status !== "UPCOMING" && !isExpiredOn(bucket.expiryEt, asOfEt))
     .slice()
-    .sort((a, b) => a.serviceYear - b.serviceYear);
+    .sort((a, b) => a.serviceYear - b.serviceYear)
+    .slice(-2);
   for (const bucket of buckets) {
     used += bucket.usedDays;
     if (bucket.status === "EXPIRED" || isExpiredOn(bucket.expiryEt, asOfEt)) {

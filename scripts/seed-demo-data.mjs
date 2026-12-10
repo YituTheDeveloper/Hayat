@@ -165,9 +165,8 @@ try {
   const adminResult = await client.query("SELECT id FROM users WHERE role = 'SUPER_ADMIN' AND active = true ORDER BY created_at LIMIT 1");
   if (!adminResult.rowCount) throw new Error("An active Super Admin is required to seed audit and workflow records.");
   const superAdminId = adminResult.rows[0].id;
-  const policyResult = await client.query("SELECT approval_stages, entitlement_schedule FROM leave_policies WHERE active = true LIMIT 1");
+  const policyResult = await client.query("SELECT approval_stages FROM leave_policies WHERE active = true LIMIT 1");
   const approvalStages = policyResult.rows[0]?.approval_stages ?? ["DEPARTMENT", "HR", "FINAL"];
-  const entitlementSchedule = policyResult.rows[0]?.entitlement_schedule ?? "PROGRESSIVE_16_17_18";
 
   const demoEmployees = [];
   for (let index = 0; index < people.length; index += 1) {
@@ -233,10 +232,10 @@ try {
     for (let year = Math.max(1, yearsOfService - 2); year <= yearsOfService; year += 1) serviceYears.add(year);
     if (yearsOfService >= 5) { serviceYears.add(1); serviceYears.add(2); }
     for (const serviceYear of [...serviceYears].sort((a, b) => a - b)) {
-      const earnedEt = { ...employee.employmentEt, year: employee.employmentEt.year + serviceYear };
-      const expiresEt = addEthiopianYears(earnedEt, 3);
-      const expired = compareEthiopianDates(expiresEt, today) < 0;
-      const originalDays = entitlementSchedule === "TABLE_16_16_16" ? (serviceYear <= 3 ? 16 : 13 + serviceYear) : 15 + serviceYear;
+      const earnedEt = addEthiopianYears(employee.employmentEt, serviceYear);
+      const expiresEt = addEthiopianYears(earnedEt, 2);
+      const expired = compareEthiopianDates(expiresEt, today) <= 0;
+      const originalDays = 16 + Math.floor((serviceYear - 1) / 2);
       const usedDays = !expired && serviceYear === yearsOfService - 1 && index % 5 === 0 ? 2 : 0;
       const expiredDays = expired ? originalDays : 0;
       const remainingDays = originalDays - usedDays - expiredDays;

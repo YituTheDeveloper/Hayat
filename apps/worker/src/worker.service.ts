@@ -2,7 +2,7 @@ import { Pool } from "pg";
 import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
-  auditLogs, certificates, departments, employees, leaveAllocations, leaveDeductions, leavePolicies,
+  auditLogs, certificates, departments, employees, leaveAllocations, leaveDeductions,
   leaveRequests, leaveReservations, leaveTransactions, notifications, users,
 } from "@hayat/database";
 import { addEthiopianYears, completedEthiopianServiceYears, ethiopianToGregorian, ethiopianToJdn, formatGregorianIso, isExpiredOn, todayInAddisAbaba } from "@hayat/ethiopian-calendar";
@@ -63,30 +63,50 @@ export class WorkerService {
   }
 
   private async earnAnnualLeave(today: ReturnType<typeof todayInAddisAbaba>) {
-    const [policy] = await this.db.select().from(leavePolicies).where(eq(leavePolicies.active, true)).limit(1);
-    const expirationYears = policy?.expirationYears ?? DEFAULT_EXPIRATION_YEARS;
-    const schedule = policy?.entitlementSchedule ?? "PROGRESSIVE_16_17_18";
+    const expirationYears = DEFAULT_EXPIRATION_YEARS;
     const activeEmployees = await this.db.select().from(employees).where(and(inArray(employees.employmentStatus, ["ACTIVE", "ON_LEAVE"]), isNull(employees.deletedAt)));
+    const existingAllocations = await this.db.select({ employeeId: leaveAllocations.employeeId, serviceYear: leaveAllocations.serviceYear }).from(leaveAllocations);
+    const serviceYearsByEmployee = new Map<string, Set<number>>();
+    for (const allocation of existingAllocations) {
+      const years = serviceYearsByEmployee.get(allocation.employeeId) ?? new Set<number>();
+      years.add(allocation.serviceYear);
+      serviceYearsByEmployee.set(allocation.employeeId, years);
+    }
+    const reviewedEmployees = new Set((await this.db.select({ entityId: auditLogs.entityId }).from(auditLogs).where(and(
+      eq(auditLogs.action, "LEAVE_HISTORY_REVIEW_REQUIRED"), eq(auditLogs.entityType, "employee"),
+    ))).map((row) => row.entityId));
     for (const employee of activeEmployees) {
       const hire = { year: employee.employmentEtYear, month: employee.employmentEtMonth, day: employee.employmentEtDay };
       const completedYears = completedEthiopianServiceYears(hire, today);
-      for (let serviceYear = 1; serviceYear <= completedYears; serviceYear += 1) {
-        const earnedEt = addEthiopianYears(hire, serviceYear);
-        const expiryEt = addEthiopianYears(earnedEt, expirationYears);
-        const days = entitlementForServiceYear(serviceYear, schedule);
-        const earnedDate = formatGregorianIso(ethiopianToGregorian(earnedEt));
-        const expiresOn = formatGregorianIso(ethiopianToGregorian(expiryEt));
-        await this.db.transaction(async (tx) => {
-          const [created] = await tx.insert(leaveAllocations).values({
-            employeeId: employee.id, serviceYear, etEntitlementYear: earnedEt.year,
-            earnedDate, earnedEtYear: earnedEt.year, earnedEtMonth: earnedEt.month, earnedEtDay: earnedEt.day,
-            originalDays: days.toFixed(2), remainingDays: days.toFixed(2), expiresOn,
-            expiresEtYear: expiryEt.year, expiresEtMonth: expiryEt.month, expiresEtDay: expiryEt.day,
-          }).onConflictDoNothing().returning();
-          if (!created) return;
-          await tx.insert(leaveTransactions).values({ allocationId: created.id, employeeId: employee.id, type: "ENTITLEMENT", amountDays: days.toFixed(2), reason: `Completed service year ${serviceYear} annual leave entitlement.`, idempotencyKey: `entitlement:${employee.id}:${serviceYear}`, metadata: { schedule, earnedEt, expiresEt: expiryEt } }).onConflictDoNothing();
-          await tx.insert(auditLogs).values({ action: "LEAVE_ENTITLEMENT_EARNED", entityType: "leave_allocation", entityId: created.id, newState: { serviceYear, days, earnedEt, expiresEt: expiryEt } });
+      if (completedYears === 0) continue;
+      const serviceYear = completedYears;
+      const earnedEt = addEthiopianYears(hire, serviceYear);
+      const expiryEt = addEthiopianYears(earnedEt, expirationYears);
+      const days = entitlementForServiceYear(serviceYear);
+      const earnedDate = formatGregorianIso(ethiopianToGregorian(earnedEt));
+      const expiresOn = formatGregorianIso(ethiopianToGregorian(expiryEt));
+      await this.db.transaction(async (tx) => {
+        const [created] = await tx.insert(leaveAllocations).values({
+          employeeId: employee.id, serviceYear, etEntitlementYear: earnedEt.year,
+          earnedDate, earnedEtYear: earnedEt.year, earnedEtMonth: earnedEt.month, earnedEtDay: earnedEt.day,
+          originalDays: days.toFixed(2), remainingDays: days.toFixed(2), expiresOn,
+          expiresEtYear: expiryEt.year, expiresEtMonth: expiryEt.month, expiresEtDay: expiryEt.day,
+        }).onConflictDoNothing().returning();
+        if (!created) return;
+        await tx.insert(leaveTransactions).values({ allocationId: created.id, employeeId: employee.id, type: "ENTITLEMENT", amountDays: days.toFixed(2), reason: `Completed service year ${serviceYear} annual leave entitlement.`, idempotencyKey: `entitlement:${employee.id}:${serviceYear}`, metadata: { algorithm: "16 + floor((serviceYear - 1) / 2)", earnedEt, expiresEt: expiryEt } }).onConflictDoNothing();
+        await tx.insert(auditLogs).values({ action: "LEAVE_ENTITLEMENT_EARNED", entityType: "leave_allocation", entityId: created.id, newState: { serviceYear, days, earnedEt, expiresEt: expiryEt } });
+      });
+      const knownYears = serviceYearsByEmployee.get(employee.id) ?? new Set<number>();
+      knownYears.add(serviceYear);
+      serviceYearsByEmployee.set(employee.id, knownYears);
+      const missingHistoricalYears = Array.from({ length: Math.max(0, serviceYear - 1) }, (_, index) => index + 1).filter((year) => !knownYears.has(year));
+      if (missingHistoricalYears.length && !reviewedEmployees.has(employee.id)) {
+        await this.db.insert(auditLogs).values({
+          action: "LEAVE_HISTORY_REVIEW_REQUIRED", entityType: "employee", entityId: employee.id,
+          newState: { ruleVersion: "annual-leave-two-year-v1", completedYears: serviceYear, missingServiceYears: missingHistoricalYears },
+          reason: "Historical service-year buckets were absent. No leave entitlement or consumption was fabricated; HR should reconcile the paper record before backfilling.",
         });
+        reviewedEmployees.add(employee.id);
       }
     }
   }

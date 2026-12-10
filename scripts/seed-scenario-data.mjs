@@ -49,8 +49,9 @@ const scenarios = [
 ];
 
 function addDays(date, days) { return addEthiopianDays(date, days); }
-function entitlementForYear(year, schedule) {
-  return schedule === "TABLE_16_16_16" ? (year <= 3 ? 16 : year + 13) : 16 + Math.floor((year - 1) / 2);
+function entitlementForYear(year) {
+  if (!Number.isInteger(year) || year < 1) throw new RangeError("Service year must be a positive integer.");
+  return 16 + Math.floor((year - 1) / 2);
 }
 function passwordHash(password) {
   return (async () => {
@@ -85,14 +86,11 @@ try {
   await client.query("BEGIN");
   const { rows: admins } = await client.query("SELECT id FROM users WHERE role = 'SUPER_ADMIN' AND active = true ORDER BY created_at LIMIT 1");
   const { rows: departmentRows } = await client.query("SELECT id, name FROM departments WHERE active = true");
-  const { rows: policyRows } = await client.query("SELECT entitlement_schedule, expiration_years FROM leave_policies WHERE active = true LIMIT 1");
   const { rows: maxRows } = await client.query("SELECT COALESCE(MAX(CASE WHEN employee_id ~ '^HH/EMP/[0-9]+$' THEN substring(employee_id from '[0-9]+$')::integer END),0)::integer AS max_id FROM employees");
   const superAdminId = admins[0]?.id;
   if (!superAdminId) throw new Error("An active Super Admin is required to seed scenario records.");
   const departmentByName = new Map(departmentRows.map((row) => [row.name, row.id]));
   for (const scenario of scenarios) if (!departmentByName.has(scenario.department)) throw new Error(`Create an active ${scenario.department} department before seeding scenario users.`);
-  const schedule = policyRows[0]?.entitlement_schedule ?? "PROGRESSIVE_16_17_18";
-  const expirationYears = Number(policyRows[0]?.expiration_years ?? 2);
   const today = todayInAddisAbaba();
   let nextEmployeeNumber = Number(maxRows[0].max_id) + 1;
   const employeeRecords = [];
@@ -142,9 +140,9 @@ try {
       if (completedYears >= 5) { serviceYears.add(1); serviceYears.add(2); }
       for (const serviceYear of [...serviceYears].sort((a, b) => a - b)) {
         const earnedEt = addEthiopianYears(employmentEt, serviceYear);
-        const expiresEt = addEthiopianYears(earnedEt, expirationYears);
-        const expired = compareEthiopianDates(expiresEt, today) < 0;
-        const originalDays = entitlementForYear(serviceYear, schedule);
+        const expiresEt = addEthiopianYears(earnedEt, 2);
+        const expired = compareEthiopianDates(expiresEt, today) <= 0;
+        const originalDays = entitlementForYear(serviceYear);
         const usedDays = !expired && scenario.used && serviceYear === completedYears ? 2 : 0;
         const expiredDays = expired ? originalDays : 0;
         const remainingDays = expired ? 0 : originalDays - usedDays;

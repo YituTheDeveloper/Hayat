@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { and, asc, eq } from "drizzle-orm";
 import { auditLogs, departments, leaveHolidays, leavePolicies } from "@hayat/database";
-import { DEFAULT_EXPIRATION_YEARS, type ActorContext, type EntitlementSchedule } from "@hayat/shared";
+import { DEFAULT_ENTITLEMENT_SCHEDULE, DEFAULT_EXPIRATION_YEARS, type ActorContext } from "@hayat/shared";
 import { ethiopianToGregorian, formatGregorianIso } from "@hayat/ethiopian-calendar";
 import { DatabaseService } from "../../database/database.module.js";
 import { parseEthiopianDate } from "../../common/ethiopian-date.js";
@@ -21,8 +21,8 @@ export class SettingsService {
     if (input.approvalStages && new Set(input.approvalStages).size !== input.approvalStages.length) throw new BadRequestException("Approval stages cannot be repeated.");
     const existing = await this.getPolicy();
     const data = {
-      entitlementSchedule: (input.entitlementSchedule ?? existing.entitlementSchedule) as EntitlementSchedule,
-      expirationYears: input.expirationYears ?? existing.expirationYears,
+      entitlementSchedule: DEFAULT_ENTITLEMENT_SCHEDULE,
+      expirationYears: DEFAULT_EXPIRATION_YEARS,
       weeklyRestDays: input.weeklyRestDays ?? existing.weeklyRestDays,
       approvalStages: input.approvalStages ?? existing.approvalStages,
       updatedAt: new Date(),

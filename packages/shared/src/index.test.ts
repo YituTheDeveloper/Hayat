@@ -15,10 +15,6 @@ describe("Hayat leave rules", () => {
     expect([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((year) => entitlementForServiceYear(year))).toEqual([16, 16, 17, 17, 18, 18, 19, 19, 20, 20]);
   });
 
-  it("keeps the alternate first-three-years schedule configurable", () => {
-    expect([1, 2, 3, 4, 10].map((year) => entitlementForServiceYear(year, "TABLE_16_16_16"))).toEqual([16, 16, 16, 17, 23]);
-  });
-
   it("reports six months before the first completed service year, then exact anniversaries", () => {
     const hire: EthiopianDate = { year: 2010, month: 3, day: 12 };
     expect(completedEthiopianMonths(hire, { year: 2010, month: 9, day: 11 })).toBe(5);
@@ -43,6 +39,15 @@ describe("Hayat leave rules", () => {
     expect(result).toEqual({ reservations: [{ allocationId: "old", days: 3 }, { allocationId: "new", days: 3 }], uncoveredDays: 0 });
   });
 
+  it("never carries an allocation older than the current and preceding leave years", () => {
+    const result = allocateFifoReservations(12, [
+      { allocationId: "too-old", earnedDate: "2023-01-01", expiresOn: "2030-01-01", remainingDays: 16, reservedDays: 0 },
+      { allocationId: "previous", earnedDate: "2024-01-01", expiresOn: "2030-01-01", remainingDays: 8, reservedDays: 0 },
+      { allocationId: "current", earnedDate: "2025-01-01", expiresOn: "2030-01-01", remainingDays: 17, reservedDays: 0 },
+    ], "2026-01-01");
+    expect(result).toEqual({ reservations: [{ allocationId: "previous", days: 8 }, { allocationId: "current", days: 4 }], uncoveredDays: 0 });
+  });
+
   it("counts inclusive work dates excluding configured rest days and holidays", () => {
     const result = countWorkingDays({ year: 2019, month: 1, day: 1 }, { year: 2019, month: 1, day: 7 }, new Set([0, 6]), new Set(["2019-01-04"]));
     expect(result).toBe(4);
@@ -61,7 +66,7 @@ describe("Hayat leave rules", () => {
     // Year 5 (1995-1996): 18 days
     const marbelJoinDate: EthiopianDate = { year: 1991, month: 4, day: 23 };
     
-    // Test first 5 service years
+    // First five anniversary grants: 16, 16, 17, 17, 18 days.
     for (let serviceYear = 1; serviceYear <= 5; serviceYear += 1) {
       const completedYears = completedEthiopianServiceYears(marbelJoinDate, addEthiopianYears(marbelJoinDate, serviceYear));
       expect(completedYears).toBe(serviceYear);
