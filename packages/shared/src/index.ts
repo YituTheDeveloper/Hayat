@@ -44,14 +44,14 @@ export function proportionalAccrualDays(
   firstYearEntitlement: number,
   completedMonths: number,
 ): number {
-  if (!Number.isFinite(firstYearEntitlement) || firstYearEntitlement < 0) {
-    throw new RangeError("Entitlement must be a non-negative number.");
+  if (!Number.isInteger(firstYearEntitlement) || firstYearEntitlement < 0) {
+    throw new RangeError("Entitlement must be a non-negative whole number of days.");
   }
   if (!Number.isInteger(completedMonths) || completedMonths < 0 || completedMonths > 12) {
     throw new RangeError("Completed months must be between 0 and 12.");
   }
   if (completedMonths === 12) return firstYearEntitlement;
-  return Math.round((firstYearEntitlement * completedMonths / 12) * 100) / 100;
+  return Math.round(firstYearEntitlement * completedMonths / 12);
 }
 
 export interface FifoAllocationInput {
@@ -71,17 +71,20 @@ export function allocateFifoReservations(
   allocations: readonly FifoAllocationInput[],
   usableThrough: string,
 ): { reservations: FifoReservation[]; uncoveredDays: number } {
-  if (!Number.isFinite(requestedDays) || requestedDays <= 0) throw new RangeError("Requested leave days must be greater than zero.");
+  if (!Number.isInteger(requestedDays) || requestedDays <= 0) throw new RangeError("Requested leave days must be a positive whole number.");
   const candidates = allocations.filter((row) => (row.active ?? true) && row.earnedDate <= usableThrough && row.expiresOn > usableThrough)
     .slice().sort((a, b) => a.earnedDate.localeCompare(b.earnedDate)).slice(-2);
   const reservations: FifoReservation[] = [];
-  let remaining = Math.round(requestedDays * 100) / 100;
+  let remaining = requestedDays;
   for (const allocation of candidates) {
-    const available = Math.max(0, Math.round((allocation.remainingDays - allocation.reservedDays) * 100) / 100);
+    if (!Number.isInteger(allocation.remainingDays) || !Number.isInteger(allocation.reservedDays)) {
+      throw new RangeError("Leave balances and reservations must be whole numbers of days.");
+    }
+    const available = Math.max(0, allocation.remainingDays - allocation.reservedDays);
     const days = Math.min(remaining, available);
     if (days > 0) {
-      reservations.push({ allocationId: allocation.allocationId, days: Math.round(days * 100) / 100 });
-      remaining = Math.round((remaining - days) * 100) / 100;
+      reservations.push({ allocationId: allocation.allocationId, days });
+      remaining -= days;
     }
     if (remaining <= 0) break;
   }
@@ -215,20 +218,25 @@ export function consumeLeaveFromBuckets(
   const asOfGregorian = formatGregorianIso(ethiopianToGregorian(asOfEt));
   const fifoInputs: FifoAllocationInput[] = buckets
     .filter((bucket) => bucket.status !== "EXPIRED" && bucket.status !== "UPCOMING" && !isExpiredOn(bucket.expiryEt, asOfEt))
-    .map((bucket) => ({
+    .map((bucket) => {
+      if (![bucket.remainingDays, bucket.usedDays, bucket.expiredDays].every(Number.isInteger)) {
+        throw new RangeError("Leave bucket balances must be whole numbers of days.");
+      }
+      return {
       allocationId: String(bucket.serviceYear),
       earnedDate: formatGregorianIso(ethiopianToGregorian(bucket.availableFromEt)),
       expiresOn: formatGregorianIso(ethiopianToGregorian(bucket.expiryEt)),
       remainingDays: bucket.remainingDays,
       reservedDays: 0,
       active: true,
-    })).sort((a, b) => a.earnedDate.localeCompare(b.earnedDate)).slice(-2);
+      };
+    }).sort((a, b) => a.earnedDate.localeCompare(b.earnedDate)).slice(-2);
   const planned = allocateFifoReservations(daysToTake, fifoInputs, asOfGregorian);
   for (const reservation of planned.reservations) {
     const bucket = buckets.find((item) => String(item.serviceYear) === reservation.allocationId);
     if (!bucket) continue;
-    bucket.usedDays = Math.round((bucket.usedDays + reservation.days) * 100) / 100;
-    bucket.remainingDays = Math.round((bucket.remainingDays - reservation.days) * 100) / 100;
+    bucket.usedDays += reservation.days;
+    bucket.remainingDays -= reservation.days;
     bucket.status = computeLeaveBucketStatus({
       availableFromEt: bucket.availableFromEt,
       expiryEt: bucket.expiryEt,
@@ -268,10 +276,10 @@ export function summarizeLeaveBuckets(buckets: readonly LeaveBucket[], asOfEt: E
     available = currentYearEntitlement + carryForward;
   }
   return {
-    available: Math.round(available * 100) / 100,
-    currentYearEntitlement: Math.round(currentYearEntitlement * 100) / 100,
-    carryForward: Math.round(carryForward * 100) / 100,
-    used: Math.round(used * 100) / 100,
-    expired: Math.round(expired * 100) / 100,
+    available,
+    currentYearEntitlement,
+    carryForward,
+    used,
+    expired,
   };
 }

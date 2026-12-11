@@ -1,6 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, UnauthorizedException } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
-import { eq, or, sql } from "drizzle-orm";
+import { eq, or } from "drizzle-orm";
 import { auditLogs, certificates, employees, leaveAllocations, notifications, users } from "@hayat/database";
 import type { UserRole } from "@hayat/shared";
 import { ethiopianToJdn, todayInAddisAbaba } from "@hayat/ethiopian-calendar";
@@ -23,8 +23,8 @@ export class AuthService {
   constructor(private readonly database: DatabaseService, private readonly jwt: JwtService) {}
 
   async login(identifier: string, password: string): Promise<{ token: string; user: SessionUser }> {
-    const normalized = identifier.trim().toLowerCase();
-    if (!normalized || !/^\d{6}$/.test(password)) {
+    const loginId = identifier.trim();
+    if (!loginId || !/^\d{6}$/.test(password)) {
       throw new UnauthorizedException("ID or password is incorrect.");
     }
     const [record] = await this.database.db.select({
@@ -33,8 +33,8 @@ export class AuthService {
     }).from(users)
       .leftJoin(employees, eq(users.employeeId, employees.id))
       .where(or(
-        sql`lower(${users.loginId}) = ${normalized}`,
-        sql`lower(${employees.employeeId}) = ${normalized}`,
+        eq(users.loginId, loginId),
+        eq(employees.employeeId, loginId),
       ))
       .limit(1);
     const passwordOk = await verifyPassword(password, record?.user.passwordHash ?? DUMMY_HASH);
@@ -108,7 +108,7 @@ export class AuthService {
     const expiredCredentials = expiring.filter((row) => row.status === "EXPIRED" || row.daysRemaining < 0).length;
     const upcomingCredentials = expiring.filter((row) => row.status === "VERIFIED" && row.daysRemaining >= 0 && row.daysRemaining <= 90);
     const nearestCredentialDays = upcomingCredentials.length ? Math.min(...upcomingCredentials.map((row) => row.daysRemaining)) : null;
-    const message = `Annual leave: ${usedDays.toFixed(2)} day(s) used and ${expiredDays.toFixed(2)} day(s) expired. Professional credentials: ${expiredCredentials} expired and ${upcomingCredentials.length} expiring within 90 days${nearestCredentialDays === null ? "" : `; the next expires in ${nearestCredentialDays} day(s)`}.`;
+    const message = `Annual leave: ${usedDays} day(s) used and ${expiredDays} day(s) expired. Professional credentials: ${expiredCredentials} expired and ${upcomingCredentials.length} expiring within 90 days${nearestCredentialDays === null ? "" : `; the next expires in ${nearestCredentialDays} day(s)`}.`;
 
     await this.database.db.insert(notifications).values({
       recipientId: userId,
@@ -117,7 +117,7 @@ export class AuthService {
       eventKey: `employee-login-summary:${employeeId}:${todayKey}`,
       title: "Your leave and credential summary",
       message,
-      payload: { usedLeaveDays: Number(usedDays.toFixed(2)), expiredLeaveDays: Number(expiredDays.toFixed(2)), expiredCredentials, credentialsExpiringWithin90Days: upcomingCredentials.length, nearestCredentialDays },
+      payload: { usedLeaveDays: Number(usedDays), expiredLeaveDays: Number(expiredDays), expiredCredentials, credentialsExpiringWithin90Days: upcomingCredentials.length, nearestCredentialDays },
     }).onConflictDoNothing();
     return message;
   }

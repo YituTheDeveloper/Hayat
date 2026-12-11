@@ -112,7 +112,7 @@ export class ImportsService {
           const [created] = await tx.insert(leaveAllocations).values({
             employeeId: employee.id, serviceYear: Number(data.service_year), etEntitlementYear: Number(data.entitlement_year ?? etEarned.year),
             earnedDate: formatGregorianIso(ethiopianToGregorian(etEarned)), earnedEtYear: etEarned.year, earnedEtMonth: etEarned.month, earnedEtDay: etEarned.day,
-            originalDays: originalDays.toFixed(2), usedDays: usedDays.toFixed(2), expiredDays: expiredDays.toFixed(2), remainingDays: remainingDays.toFixed(2),
+            originalDays, usedDays, expiredDays, remainingDays,
             expiresOn: formatGregorianIso(ethiopianToGregorian(etExpiry)), expiresEtYear: etExpiry.year, expiresEtMonth: etExpiry.month, expiresEtDay: etExpiry.day,
             status: "ACTIVE",
           }).returning({ id: leaveAllocations.id });
@@ -175,7 +175,7 @@ export class ImportsService {
       const original = Number(row.rowData.original_days ?? row.rowData.days);
       const used = Number(row.rowData.used_days ?? 0); const expired = Number(row.rowData.expired_days ?? 0);
       const remaining = Number(row.rowData.remaining_days ?? (original - used - expired));
-      if (![original, used, expired, remaining].every(Number.isFinite) || original < 0 || used < 0 || expired < 0 || remaining < 0 || Math.round((original - used - expired - remaining) * 100) !== 0) row.errors.push("Days must be non-negative and satisfy original - used - expired = remaining (two decimal places).");
+      if (![original, used, expired, remaining].every((days) => Number.isInteger(days) && days >= 0) || original - used - expired !== remaining) row.errors.push("Days must be whole non-negative numbers and satisfy original - used - expired = remaining.");
       let earnedEt: ReturnType<typeof parseEthiopianDate> | null = null;
       let expiryEt: ReturnType<typeof parseEthiopianDate> | null = null;
       try { if (row.rowData.earned_date_et) earnedEt = parseEthiopianDate(String(row.rowData.earned_date_et), "earned_date_et"); } catch { row.errors.push("earned_date_et must be a valid Ethiopian date (YYYY-MM-DD E.C.)."); }

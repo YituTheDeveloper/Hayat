@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import pg from "pg";
 import {
   addEthiopianYears,
@@ -20,8 +20,8 @@ if (apply && [process.env.NODE_ENV, process.env.APP_ENV].some((value) => (value 
 
 const pool = new pg.Pool({ connectionString, max: 1, application_name: "hayat-annual-leave-qa-rebuild" });
 const client = await pool.connect();
-const round2 = (value) => Math.round((value + Number.EPSILON) * 100) / 100;
-const money = (value) => round2(value).toFixed(2);
+const roundDays = (value) => Math.round(value);
+const money = (value) => roundDays(value).toString();
 const entitlement = (serviceYear) => {
   if (!Number.isInteger(serviceYear) || serviceYear < 1) throw new RangeError("Service year must be a positive integer.");
   return 16 + Math.floor((serviceYear - 1) / 2);
@@ -87,7 +87,7 @@ function buildPlan(data) {
       originalDays: entitlement(serviceYear), adjustedDays: Number(row.adjusted_days),
       expired: isExpiredOn(expiryEt, todayEt), old: row,
     };
-    allocation.baseDays = round2(allocation.originalDays + allocation.adjustedDays);
+    allocation.baseDays = roundDays(allocation.originalDays + allocation.adjustedDays);
     if (allocation.baseDays < 0) throw new Error(`Allocation ${row.id} has a negative adjusted entitlement.`);
     allocationById.set(allocation.id, allocation);
     const list = allocationsByEmployee.get(allocation.employeeId) ?? [];
@@ -95,6 +95,37 @@ function buildPlan(data) {
     allocationsByEmployee.set(allocation.employeeId, list);
     const key = `${allocation.id}:ENTITLEMENT`;
     transactionsByAllocationAndType.set(key, []);
+  }
+  const reconstructedHistory = [];
+  const newAllocations = [];
+  for (const employee of data.employees) {
+    if (!["ACTIVE", "ON_LEAVE"].includes(employee.employment_status)) continue;
+    const hire = { year: Number(employee.employment_et_year), month: Number(employee.employment_et_month), day: Number(employee.employment_et_day) };
+    const completedYears = completedEthiopianServiceYears(hire, todayEt);
+    const allocations = allocationsByEmployee.get(employee.id) ?? [];
+    const existingYears = new Set(allocations.map((allocation) => allocation.serviceYear));
+    const missingServiceYears = [];
+    for (let serviceYear = 1; serviceYear <= completedYears; serviceYear += 1) {
+      if (existingYears.has(serviceYear)) continue;
+      missingServiceYears.push(serviceYear);
+      const availableEt = addEthiopianYears(hire, serviceYear);
+      const expiryEt = addEthiopianYears(availableEt, 2);
+      const allocation = {
+        id: randomUUID(), employeeId: employee.id, serviceYear, employeeStatus: employee.employment_status,
+        availableEt, expiryEt,
+        earnedDate: formatGregorianIso(ethiopianToGregorian(availableEt)),
+        expiresOn: formatGregorianIso(ethiopianToGregorian(expiryEt)),
+        originalDays: entitlement(serviceYear), adjustedDays: 0,
+        expired: isExpiredOn(expiryEt, todayEt), old: null, newlyCreated: true,
+      };
+      allocation.baseDays = allocation.originalDays;
+      allocationById.set(allocation.id, allocation);
+      allocations.push(allocation);
+      transactionsByAllocationAndType.set(`${allocation.id}:ENTITLEMENT`, []);
+      newAllocations.push(allocation);
+    }
+    if (missingServiceYears.length) reconstructedHistory.push({ employeeId: employee.id, completedYears, missingServiceYears });
+    allocationsByEmployee.set(employee.id, allocations);
   }
   for (const list of allocationsByEmployee.values()) list.sort((a, b) => a.earnedDate.localeCompare(b.earnedDate) || a.serviceYear - b.serviceYear);
 
@@ -114,7 +145,7 @@ function buildPlan(data) {
     }
     if (transaction.type === "DEDUCTION" && !transaction.request_id && !isSynthetic(transaction) && transaction.allocation_id) {
       const used = Math.abs(Number(transaction.amount_days));
-      externalUsageByAllocation.set(transaction.allocation_id, round2((externalUsageByAllocation.get(transaction.allocation_id) ?? 0) + used));
+      externalUsageByAllocation.set(transaction.allocation_id, roundDays((externalUsageByAllocation.get(transaction.allocation_id) ?? 0) + used));
     }
   }
   for (const [key, rows] of transactionsByAllocationAndType) {
@@ -123,11 +154,11 @@ function buildPlan(data) {
   const actualUsedByAllocation = new Map();
   const netDeductionByRequest = new Map();
   for (const row of data.deductions) {
-    const netDays = round2(Number(row.days) - Number(row.reversed_days));
+    const netDays = roundDays(Number(row.days) - Number(row.reversed_days));
     if (netDays <= 0) continue;
     if (!allocationById.has(row.allocation_id)) throw new Error(`Deduction ${row.id} refers to an unknown allocation.`);
-    actualUsedByAllocation.set(row.allocation_id, round2((actualUsedByAllocation.get(row.allocation_id) ?? 0) + netDays));
-    netDeductionByRequest.set(row.request_id, round2((netDeductionByRequest.get(row.request_id) ?? 0) + netDays));
+    actualUsedByAllocation.set(row.allocation_id, roundDays((actualUsedByAllocation.get(row.allocation_id) ?? 0) + netDays));
+    netDeductionByRequest.set(row.request_id, roundDays((netDeductionByRequest.get(row.request_id) ?? 0) + netDays));
   }
   for (const transaction of data.transactions.filter((row) => row.type === "DEDUCTION" && row.request_id)) {
     const expected = netDeductionByRequest.get(transaction.request_id) ?? 0;
@@ -137,12 +168,12 @@ function buildPlan(data) {
     const list = reservationsByRequest.get(row.request_id) ?? [];
     list.push(row);
     reservationsByRequest.set(row.request_id, list);
-    currentReservedByRequest.set(row.request_id, round2((currentReservedByRequest.get(row.request_id) ?? 0) + Number(row.days)));
+    currentReservedByRequest.set(row.request_id, roundDays((currentReservedByRequest.get(row.request_id) ?? 0) + Number(row.days)));
   }
 
   for (const [requestId, amount] of netDeductionByRequest) {
     const requestTransactions = linkedDeductionTransactionsByRequest.get(requestId) ?? [];
-    const ledgerTotal = round2(requestTransactions.reduce((sum, transaction) => sum - Number(transaction.amount_days), 0));
+    const ledgerTotal = roundDays(requestTransactions.reduce((sum, transaction) => sum - Number(transaction.amount_days), 0));
     if (Math.abs(ledgerTotal - amount) > 0.001) throw new Error(`Request ${requestId} deduction rows and approved transaction ledger do not reconcile.`);
   }
 
@@ -160,16 +191,16 @@ function buildPlan(data) {
     const syntheticUsageByAllocation = new Map();
     for (const allocation of allocationById.values()) {
       const alreadyUsed = (actualUsedByAllocation.get(allocation.id) ?? 0) + (externalUsageByAllocation.get(allocation.id) ?? 0);
-      const free = round2(allocation.baseDays - alreadyUsed);
+      const free = roundDays(allocation.baseDays - alreadyUsed);
       if (free < -0.001) throw new Error(`Allocation ${allocation.id} has deductions greater than its corrected entitlement.`);
       const ratio = ratioFor(allocation, allocation.expired);
-      const amount = Math.max(0, Math.min(free, Math.round(free * ratio * scale * 2) / 2));
-      syntheticUsageByAllocation.set(allocation.id, round2(amount));
+      const amount = Math.max(0, Math.min(free, Math.round(free * ratio * scale)));
+      syntheticUsageByAllocation.set(allocation.id, roundDays(amount));
     }
     const remainingByAllocation = new Map();
     for (const allocation of allocationById.values()) {
       const used = (actualUsedByAllocation.get(allocation.id) ?? 0) + (externalUsageByAllocation.get(allocation.id) ?? 0) + (syntheticUsageByAllocation.get(allocation.id) ?? 0);
-      remainingByAllocation.set(allocation.id, round2(allocation.baseDays - used));
+      remainingByAllocation.set(allocation.id, roundDays(allocation.baseDays - used));
     }
     const reservationTargetsByRequest = new Map();
     let feasible = true;
@@ -190,8 +221,8 @@ function buildPlan(data) {
     const actualUsed = actualUsedByAllocation.get(allocation.id) ?? 0;
     const externalUsed = externalUsageByAllocation.get(allocation.id) ?? 0;
     const syntheticUsed = chosen.syntheticUsageByAllocation.get(allocation.id) ?? 0;
-    const usedDays = round2(actualUsed + externalUsed + syntheticUsed);
-    const net = round2(allocation.baseDays - usedDays);
+    const usedDays = roundDays(actualUsed + externalUsed + syntheticUsed);
+    const net = roundDays(allocation.baseDays - usedDays);
     if (net < -0.001) throw new Error(`Allocation ${allocation.id} has a negative balance after QA usage.`);
     const expiredDays = allocation.expired ? Math.max(0, net) : 0;
     const remainingDays = allocation.expired ? 0 : Math.max(0, net);
@@ -205,41 +236,31 @@ function buildPlan(data) {
     });
   }
 
-  const historyGaps = [];
-  for (const employee of data.employees) {
-    if (!["ACTIVE", "ON_LEAVE"].includes(employee.employment_status)) continue;
-    const hire = { year: Number(employee.employment_et_year), month: Number(employee.employment_et_month), day: Number(employee.employment_et_day) };
-    const years = completedEthiopianServiceYears(hire, todayEt);
-    const existing = new Set((allocationsByEmployee.get(employee.id) ?? []).map((allocation) => allocation.serviceYear));
-    const missing = [];
-    for (let serviceYear = 1; serviceYear <= years; serviceYear += 1) if (!existing.has(serviceYear)) missing.push(serviceYear);
-    if (missing.length) historyGaps.push({ employeeId: employee.id, completedYears: years, missingServiceYears: missing });
-  }
   const policyChanged = data.policy.entitlement_schedule !== "PROGRESSIVE_16_17_18" || Number(data.policy.expiration_years) !== 2 || Number(data.policy.first_year_entitlement) !== 16;
   const oldReservationTargetsByRequest = new Map();
   for (const [requestId, rows] of reservationsByRequest) oldReservationTargetsByRequest.set(requestId, rows.map((row) => ({ allocationId: row.allocation_id, days: Number(row.days) })).sort(compareTargets));
   const reservationReallocations = [...chosen.reservationTargetsByRequest.entries()].filter(([requestId, targets]) => !sameTargets(oldReservationTargetsByRequest.get(requestId) ?? [], targets));
-  const oldIncorrectFormula = bucketPlans.filter((row) => Number(row.old.original_days) !== row.originalDays).length;
-  const oldIncorrectExpiry = bucketPlans.filter((row) => row.old.expires_on !== row.expiresOn || Number(row.old.expires_et_year) !== row.expiryEt.year || Number(row.old.expires_et_month) !== row.expiryEt.month || Number(row.old.expires_et_day) !== row.expiryEt.day).length;
-  const originalBalanceChanges = bucketPlans.filter((row) => Number(row.old.original_days) !== row.originalDays || Number(row.old.used_days) !== row.usedDays || Number(row.old.expired_days) !== row.expiredDays || Number(row.old.remaining_days) !== row.remainingDays || row.old.status !== row.status).length;
+  const oldIncorrectFormula = bucketPlans.filter((row) => row.old && Number(row.old.original_days) !== row.originalDays).length;
+  const oldIncorrectExpiry = bucketPlans.filter((row) => row.old && (row.old.expires_on !== row.expiresOn || Number(row.old.expires_et_year) !== row.expiryEt.year || Number(row.old.expires_et_month) !== row.expiryEt.month || Number(row.old.expires_et_day) !== row.expiryEt.day)).length;
+  const originalBalanceChanges = bucketPlans.filter((row) => !row.old || Number(row.old.original_days) !== row.originalDays || Number(row.old.used_days) !== row.usedDays || Number(row.old.expired_days) !== row.expiredDays || Number(row.old.remaining_days) !== row.remainingDays || row.old.status !== row.status).length;
   const activeEligibility = data.employees.filter((employee) => ["ACTIVE", "ON_LEAVE"].includes(employee.employment_status)).map((employee) => completedEthiopianServiceYears({ year: Number(employee.employment_et_year), month: Number(employee.employment_et_month), day: Number(employee.employment_et_day) }, todayEt));
   const eligibleWithoutCompletedYear = activeEligibility.filter((years) => years === 0).length;
   const partialCurrentBuckets = bucketPlans.filter((row) => !row.expired && row.usedDays > 0 && row.remainingDays > 0).length;
-  const differentSyntheticAmounts = new Set(bucketPlans.map((row) => row.syntheticUsed.toFixed(2))).size;
+  const differentSyntheticAmounts = new Set(bucketPlans.map((row) => row.syntheticUsed.toString())).size;
   const report = {
     mode: apply ? "apply" : "dry-run",
     todayEthiopian: todayEt,
     todayGregorian,
     policy: { currentSchedule: data.policy.entitlement_schedule, currentExpirationYears: Number(data.policy.expiration_years), correctedSchedule: "PROGRESSIVE_16_17_18", correctedExpirationYears: 2, willChange: policyChanged },
     employees: { total: data.employees.length, activeOrOnLeave: activeEligibility.length, underOneCompletedYear: eligibleWithoutCompletedYear, eligibleWithBalanceBuckets: allocationsByEmployee.size },
-    allocations: { existing: bucketPlans.length, formulaRowsCorrected: oldIncorrectFormula, expiryRowsCorrected: oldIncorrectExpiry, balancesChanged: originalBalanceChanges, currentPartiallyUsedBuckets: partialCurrentBuckets, distinctSyntheticUsageAmounts: differentSyntheticAmounts, syntheticUsageDays: round2(mapSum(chosen.syntheticUsageByAllocation)), syntheticUsageScale: chosen.scale, expiredBuckets: bucketPlans.filter((row) => row.expired).length, currentEligibleBucketsPerEmployeeMax: maxActiveBuckets(bucketPlans) },
-    leaveHistory: { preservedDeductionDays: round2(mapSum(actualUsedByAllocation) - mapSum(externalUsageByAllocation)), preservedDeductionRows: data.deductions.length, linkedApprovedTransactionsPreserved: data.transactions.filter((row) => row.type === "DEDUCTION" && row.request_id).length, syntheticTransactionsReplaced: legacySyntheticDeductions.length, activeReservations: activeReservedRequests.length, pendingReservationsReallocatedFIFO: reservationReallocations.length, reservedDaysPreserved: round2(activeReservedRequests.reduce((sum, request) => sum + Number(request.requested_days), 0)), missingHistoricalServiceYears: historyGaps.reduce((sum, gap) => sum + gap.missingServiceYears.length, 0), employeesFlaggedForHistoricalReview: historyGaps.length, historyGaps: historyGaps.map(({ completedYears, missingServiceYears }) => ({ completedYears, missingServiceYears })) },
+    allocations: { beforeReconstruction: data.allocations.length, continuousHistoryTotal: bucketPlans.length, historicalBucketsReconstructed: newAllocations.length, formulaRowsCorrected: oldIncorrectFormula, expiryRowsCorrected: oldIncorrectExpiry, balancesChanged: originalBalanceChanges, currentPartiallyUsedBuckets: partialCurrentBuckets, distinctSyntheticUsageAmounts: differentSyntheticAmounts, syntheticUsageDays: roundDays(mapSum(chosen.syntheticUsageByAllocation)), syntheticUsageScale: chosen.scale, expiredBuckets: bucketPlans.filter((row) => row.expired).length, currentEligibleBucketsPerEmployeeMax: maxActiveBuckets(bucketPlans) },
+    leaveHistory: { preservedDeductionDays: roundDays(mapSum(actualUsedByAllocation) - mapSum(externalUsageByAllocation)), preservedDeductionRows: data.deductions.length, linkedApprovedTransactionsPreserved: data.transactions.filter((row) => row.type === "DEDUCTION" && row.request_id).length, syntheticTransactionsReplaced: legacySyntheticDeductions.length, activeReservations: activeReservedRequests.length, pendingReservationsReallocatedFIFO: reservationReallocations.length, reservedDaysPreserved: roundDays(activeReservedRequests.reduce((sum, request) => sum + Number(request.requested_days), 0)), continuousHistoryEmployeesReconstructed: reconstructedHistory.length, historicalServiceYearsReconstructed: newAllocations.length, reconstructedHistory: reconstructedHistory.map(({ completedYears, missingServiceYears }) => ({ completedYears, serviceYears: missingServiceYears })) },
   };
-  return { report, policyChanged, bucketPlans, historyGaps, reservationReallocations, reservationTargetsByRequest: chosen.reservationTargetsByRequest, syntheticDeductions: legacySyntheticDeductions, currentReservationRows, data, todayEt };
+  return { report, policyChanged, bucketPlans, reconstructedHistory, newAllocations, reservationReallocations, reservationTargetsByRequest: chosen.reservationTargetsByRequest, syntheticDeductions: legacySyntheticDeductions, currentReservationRows, data, todayEt };
 }
 
 function allocateOldest({ employeeId, needed, startDate, returnDate, allocationsByEmployee, actualUsedByAllocation = new Map(), externalUsageByAllocation = new Map(), remainingByAllocation = null, todayGregorian = null }) {
-  let remaining = round2(needed);
+  let remaining = roundDays(needed);
   const rows = [];
   const candidates = allocationsByEmployee.get(employeeId) ?? [];
   for (const allocation of candidates) {
@@ -248,12 +269,12 @@ function allocateOldest({ employeeId, needed, startDate, returnDate, allocations
     const available = remainingByAllocation
       ? Number(remainingByAllocation.get(allocation.id) ?? 0)
       : allocation.baseDays - (actualUsedByAllocation.get(allocation.id) ?? 0) - (externalUsageByAllocation.get(allocation.id) ?? 0);
-    const days = Math.min(remaining, Math.max(0, round2(available)));
+    const days = Math.min(remaining, Math.max(0, roundDays(available)));
     if (days > 0) {
-      rows.push({ allocationId: allocation.id, days: round2(days) });
-      if (!remainingByAllocation) actualUsedByAllocation.set(allocation.id, round2((actualUsedByAllocation.get(allocation.id) ?? 0) + days));
-      else remainingByAllocation.set(allocation.id, round2(available - days));
-      remaining = round2(remaining - days);
+      rows.push({ allocationId: allocation.id, days: roundDays(days) });
+      if (!remainingByAllocation) actualUsedByAllocation.set(allocation.id, roundDays((actualUsedByAllocation.get(allocation.id) ?? 0) + days));
+      else remainingByAllocation.set(allocation.id, roundDays(available - days));
+      remaining = roundDays(remaining - days);
     }
     if (remaining <= 0.001) break;
   }
@@ -280,7 +301,7 @@ async function audit(client, actorId, action, entityType, entityId, previousStat
 }
 
 async function persistPlan(plan) {
-  const { data, report, bucketPlans, historyGaps, reservationReallocations, reservationTargetsByRequest } = plan;
+  const { data, bucketPlans, reconstructedHistory, reservationTargetsByRequest } = plan;
   const actorId = data.actorId;
   if (plan.policyChanged) {
     await client.query("UPDATE leave_policies SET entitlement_schedule='PROGRESSIVE_16_17_18', expiration_years=2, first_year_entitlement=16, updated_at=now() WHERE id=$1", [data.policy.id]);
@@ -305,17 +326,29 @@ async function persistPlan(plan) {
       expiresOn: allocation.expiresOn,
       status: allocation.status,
     };
-    const changed = Number(old.original_days) !== allocation.originalDays || Number(old.used_days) !== allocation.usedDays || Number(old.expired_days) !== allocation.expiredDays || Number(old.remaining_days) !== allocation.remainingDays || old.earned_date !== allocation.earnedDate || old.expires_on !== allocation.expiresOn || Number(old.earned_et_year) !== allocation.availableEt.year || Number(old.earned_et_month) !== allocation.availableEt.month || Number(old.earned_et_day) !== allocation.availableEt.day || Number(old.expires_et_year) !== allocation.expiryEt.year || Number(old.expires_et_month) !== allocation.expiryEt.month || Number(old.expires_et_day) !== allocation.expiryEt.day || old.status !== allocation.status;
-    await client.query(
-      `UPDATE leave_allocations SET et_entitlement_year=$1, earned_date=$2, earned_et_year=$3, earned_et_month=$4, earned_et_day=$5,
-       original_days=$6, used_days=$7, expired_days=$8, remaining_days=$9, expires_on=$10, expires_et_year=$11, expires_et_month=$12, expires_et_day=$13, status=$14, updated_at=now()
-       WHERE id=$15`,
-      [allocation.availableEt.year, allocation.earnedDate, allocation.availableEt.year, allocation.availableEt.month, allocation.availableEt.day, money(allocation.originalDays), money(allocation.usedDays), money(allocation.expiredDays), money(allocation.remainingDays), allocation.expiresOn, allocation.expiryEt.year, allocation.expiryEt.month, allocation.expiryEt.day, allocation.status, allocation.id],
-    );
-    if (changed) await audit(client, actorId, "ANNUAL_LEAVE_QA_BUCKET_REBUILT", "leave_allocation", allocation.id,
-      { originalDays: old.original_days, usedDays: old.used_days, expiredDays: old.expired_days, remainingDays: old.remaining_days, earnedDate: old.earned_date, expiresOn: old.expires_on, status: old.status },
+    const changed = !old || Number(old.original_days) !== allocation.originalDays || Number(old.used_days) !== allocation.usedDays || Number(old.expired_days) !== allocation.expiredDays || Number(old.remaining_days) !== allocation.remainingDays || old.earned_date !== allocation.earnedDate || old.expires_on !== allocation.expiresOn || Number(old.earned_et_year) !== allocation.availableEt.year || Number(old.earned_et_month) !== allocation.availableEt.month || Number(old.earned_et_day) !== allocation.availableEt.day || Number(old.expires_et_year) !== allocation.expiryEt.year || Number(old.expires_et_month) !== allocation.expiryEt.month || Number(old.expires_et_day) !== allocation.expiryEt.day || old.status !== allocation.status;
+    if (allocation.newlyCreated) {
+      await client.query(
+        `INSERT INTO leave_allocations (id, employee_id, service_year, et_entitlement_year, earned_date, earned_et_year, earned_et_month, earned_et_day,
+         original_days, adjusted_days, used_days, expired_days, remaining_days, expires_on, expires_et_year, expires_et_month, expires_et_day, status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+        [allocation.id, allocation.employeeId, allocation.serviceYear, allocation.availableEt.year, allocation.earnedDate, allocation.availableEt.year, allocation.availableEt.month, allocation.availableEt.day,
+          money(allocation.originalDays), money(allocation.adjustedDays), money(allocation.usedDays), money(allocation.expiredDays), money(allocation.remainingDays), allocation.expiresOn, allocation.expiryEt.year, allocation.expiryEt.month, allocation.expiryEt.day, allocation.status],
+      );
+    } else {
+      await client.query(
+        `UPDATE leave_allocations SET et_entitlement_year=$1, earned_date=$2, earned_et_year=$3, earned_et_month=$4, earned_et_day=$5,
+         original_days=$6, used_days=$7, expired_days=$8, remaining_days=$9, expires_on=$10, expires_et_year=$11, expires_et_month=$12, expires_et_day=$13, status=$14, updated_at=now()
+         WHERE id=$15`,
+        [allocation.availableEt.year, allocation.earnedDate, allocation.availableEt.year, allocation.availableEt.month, allocation.availableEt.day, money(allocation.originalDays), money(allocation.usedDays), money(allocation.expiredDays), money(allocation.remainingDays), allocation.expiresOn, allocation.expiryEt.year, allocation.expiryEt.month, allocation.expiryEt.day, allocation.status, allocation.id],
+      );
+    }
+    if (changed) await audit(client, actorId, allocation.newlyCreated ? "ANNUAL_LEAVE_HISTORY_BUCKET_CREATED" : "ANNUAL_LEAVE_QA_BUCKET_REBUILT", "leave_allocation", allocation.id,
+      old ? { originalDays: old.original_days, usedDays: old.used_days, expiredDays: old.expired_days, remainingDays: old.remaining_days, earnedDate: old.earned_date, expiresOn: old.expires_on, status: old.status } : null,
       next,
-      "Rebuilt clearly synthetic QA leave balances using the Ethiopian hire anniversary, 16 + floor((service year - 1) / 2), FIFO, and two-year expiry rules.");
+      allocation.newlyCreated
+        ? "Reconstructed a missing consecutive service-year bucket from the employee's recorded Ethiopian start date. Randomized usage is explicitly synthetic QA data."
+        : "Rebuilt synthetic QA leave balances using the Ethiopian hire anniversary, the approved two-year entitlement progression, FIFO, and two-year expiry rules.");
 
     const entitlementTransaction = allocation.entitlementTransaction;
     if (entitlementTransaction) {
@@ -327,7 +360,7 @@ async function persistPlan(plan) {
       await client.query(
         `INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata)
          VALUES ($1,$2,'ENTITLEMENT',$3,$4,$5,$6,$7::jsonb) ON CONFLICT (idempotency_key) DO NOTHING`,
-        [allocation.id, allocation.employeeId, money(allocation.originalDays), `Completed service year ${allocation.serviceYear} annual leave entitlement under the approved two-year progression.`, `annual-leave-entitlement:${allocation.id}`, actorId, JSON.stringify({ annualLeaveAlgorithm: "16 + floor((serviceYear - 1) / 2)", availableFromEt: allocation.availableEt, expiresEt: allocation.expiryEt })],
+        [allocation.id, allocation.employeeId, money(allocation.originalDays), allocation.newlyCreated ? `Reconstructed service year ${allocation.serviceYear} entitlement for continuous QA employment history.` : `Completed service year ${allocation.serviceYear} annual leave entitlement under the approved two-year progression.`, `entitlement:${allocation.employeeId}:${allocation.serviceYear}`, actorId, JSON.stringify({ annualLeaveAlgorithm: "16 + floor((serviceYear - 1) / 2)", availableFromEt: allocation.availableEt, expiresEt: allocation.expiryEt, ...(allocation.newlyCreated ? { syntheticQA: true, reconstructedFromEmploymentDate: true } : {}) })],
       );
     }
 
@@ -335,15 +368,16 @@ async function persistPlan(plan) {
     if (allocation.expiredDays > 0) {
       const amount = money(-allocation.expiredDays);
       if (expirationTransaction) {
-        if (!isSynthetic(expirationTransaction) && Math.abs(Number(expirationTransaction.amount_days) - Number(amount)) > 0.001) throw new Error(`Official expiration transaction ${expirationTransaction.id} requires manual reconciliation.`);
+        const matchesPreviousExpiredBalance = old && Math.abs(Number(expirationTransaction.amount_days) + Number(old.expired_days)) < 0.001;
+        if (!isSynthetic(expirationTransaction) && !matchesPreviousExpiredBalance && Math.abs(Number(expirationTransaction.amount_days) - Number(amount)) > 0.001) throw new Error(`Official expiration transaction ${expirationTransaction.id} requires manual reconciliation.`);
         if (Number(expirationTransaction.amount_days) !== Number(amount) || !expirationTransaction.metadata?.annualLeaveAlgorithm) {
-          await client.query("UPDATE leave_transactions SET amount_days=$1, reason=$2, metadata=$3::jsonb WHERE id=$4", [amount, "Unused entitlement expired at the end of its two-year Ethiopian calendar validity.", JSON.stringify({ ...(expirationTransaction.metadata ?? {}), annualLeaveAlgorithm: "two Ethiopian years", expiryEt: allocation.expiryEt, syntheticQA: true }), expirationTransaction.id]);
+          await client.query("UPDATE leave_transactions SET amount_days=$1, reason=$2, metadata=$3::jsonb WHERE id=$4", [amount, "Unused entitlement expired at the end of its two-year Ethiopian calendar validity.", JSON.stringify({ ...(expirationTransaction.metadata ?? {}), annualLeaveAlgorithm: "two Ethiopian years", expiryEt: allocation.expiryEt, ...(isSynthetic(expirationTransaction) ? { syntheticQA: true } : {}) }), expirationTransaction.id]);
         }
       } else {
         await client.query(
           `INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata)
            VALUES ($1,$2,'EXPIRATION',$3,$4,$5,$6,$7::jsonb) ON CONFLICT (idempotency_key) DO NOTHING`,
-          [allocation.id, allocation.employeeId, amount, "Unused entitlement expired at the end of its two-year Ethiopian calendar validity.", `allocation-expiry:${allocation.id}`, actorId, JSON.stringify({ annualLeaveAlgorithm: "two Ethiopian years", expiryEt: allocation.expiryEt })],
+          [allocation.id, allocation.employeeId, amount, "Unused entitlement expired at the end of its two-year Ethiopian calendar validity.", `allocation-expiry:${allocation.id}`, actorId, JSON.stringify({ annualLeaveAlgorithm: "two Ethiopian years", expiryEt: allocation.expiryEt, ...(allocation.newlyCreated ? { syntheticQA: true, reconstructedFromEmploymentDate: true } : {}) })],
         );
       }
     } else if (expirationTransaction) {
@@ -388,14 +422,15 @@ async function persistPlan(plan) {
     }
   }
 
-  for (const gap of historyGaps) {
+  for (const history of reconstructedHistory) {
     const exists = await client.query(
-      `SELECT 1 FROM audit_logs WHERE action='LEAVE_HISTORY_REVIEW_REQUIRED' AND entity_type='employee' AND entity_id=$1 AND new_state->>'ruleVersion'='annual-leave-two-year-v1' LIMIT 1`,
-      [gap.employeeId],
+      `SELECT 1 FROM audit_logs WHERE action='LEAVE_HISTORY_RECONSTRUCTED_QA' AND entity_type='employee' AND entity_id=$1 AND new_state->>'ruleVersion'='continuous-employment-v1' LIMIT 1`,
+      [history.employeeId],
     );
-    if (!exists.rowCount) await audit(client, actorId, "LEAVE_HISTORY_REVIEW_REQUIRED", "employee", gap.employeeId, null,
-      { ruleVersion: "annual-leave-two-year-v1", completedYears: gap.completedYears, missingServiceYears: gap.missingServiceYears },
-      "Historical service-year buckets were absent. No leave entitlement or consumption was fabricated; HR should reconcile the paper record before backfilling.");
+    if (!exists.rowCount) await audit(client, actorId, "LEAVE_HISTORY_RECONSTRUCTED_QA", "employee", history.employeeId,
+      { missingServiceYears: history.missingServiceYears },
+      { ruleVersion: "continuous-employment-v1", completedYears: history.completedYears, reconstructedServiceYears: history.missingServiceYears },
+      "Backfilled missing test-data earning periods from the employee's recorded start date, as requested. Synthetic QA usage is separated from approved leave request deductions.");
   }
 }
 

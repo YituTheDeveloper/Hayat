@@ -39,11 +39,11 @@ export class WorkerService {
       await this.db.transaction(async (tx) => {
         const [updated] = await tx.update(leaveAllocations).set({
           status: "EXPIRED", expiredDays: sql`${leaveAllocations.expiredDays} + ${leaveAllocations.remainingDays}`,
-          remainingDays: "0.00", updatedAt: new Date(),
+          remainingDays: 0, updatedAt: new Date(),
         }).where(and(eq(leaveAllocations.id, allocation.id), eq(leaveAllocations.status, "ACTIVE"))).returning();
         if (!updated) return;
-        if (Number(allocation.remainingDays) > 0) await tx.insert(leaveTransactions).values({ allocationId: allocation.id, employeeId: allocation.employeeId, type: "EXPIRATION", amountDays: `-${allocation.remainingDays}`, reason: "Leave allocation expired after its inclusive Ethiopian calendar validity date.", idempotencyKey: `allocation-expiry:${allocation.id}`, metadata: { expiresOn: allocation.expiresOn } }).onConflictDoNothing();
-        await tx.insert(auditLogs).values({ action: "LEAVE_ALLOCATION_EXPIRED", entityType: "leave_allocation", entityId: allocation.id, previousState: { remainingDays: allocation.remainingDays }, newState: { remainingDays: "0.00", status: "EXPIRED" }, reason: "Scheduled Ethiopian date expiration." });
+        if (allocation.remainingDays > 0) await tx.insert(leaveTransactions).values({ allocationId: allocation.id, employeeId: allocation.employeeId, type: "EXPIRATION", amountDays: -allocation.remainingDays, reason: "Leave allocation expired after its inclusive Ethiopian calendar validity date.", idempotencyKey: `allocation-expiry:${allocation.id}`, metadata: { expiresOn: allocation.expiresOn } }).onConflictDoNothing();
+        await tx.insert(auditLogs).values({ action: "LEAVE_ALLOCATION_EXPIRED", entityType: "leave_allocation", entityId: allocation.id, previousState: { remainingDays: allocation.remainingDays }, newState: { remainingDays: 0, status: "EXPIRED" }, reason: "Scheduled Ethiopian date expiration." });
       });
     }
   }
@@ -72,42 +72,31 @@ export class WorkerService {
       years.add(allocation.serviceYear);
       serviceYearsByEmployee.set(allocation.employeeId, years);
     }
-    const reviewedEmployees = new Set((await this.db.select({ entityId: auditLogs.entityId }).from(auditLogs).where(and(
-      eq(auditLogs.action, "LEAVE_HISTORY_REVIEW_REQUIRED"), eq(auditLogs.entityType, "employee"),
-    ))).map((row) => row.entityId));
     for (const employee of activeEmployees) {
       const hire = { year: employee.employmentEtYear, month: employee.employmentEtMonth, day: employee.employmentEtDay };
       const completedYears = completedEthiopianServiceYears(hire, today);
-      if (completedYears === 0) continue;
-      const serviceYear = completedYears;
-      const earnedEt = addEthiopianYears(hire, serviceYear);
-      const expiryEt = addEthiopianYears(earnedEt, expirationYears);
-      const days = entitlementForServiceYear(serviceYear);
-      const earnedDate = formatGregorianIso(ethiopianToGregorian(earnedEt));
-      const expiresOn = formatGregorianIso(ethiopianToGregorian(expiryEt));
-      await this.db.transaction(async (tx) => {
-        const [created] = await tx.insert(leaveAllocations).values({
-          employeeId: employee.id, serviceYear, etEntitlementYear: earnedEt.year,
-          earnedDate, earnedEtYear: earnedEt.year, earnedEtMonth: earnedEt.month, earnedEtDay: earnedEt.day,
-          originalDays: days.toFixed(2), remainingDays: days.toFixed(2), expiresOn,
-          expiresEtYear: expiryEt.year, expiresEtMonth: expiryEt.month, expiresEtDay: expiryEt.day,
-        }).onConflictDoNothing().returning();
-        if (!created) return;
-        await tx.insert(leaveTransactions).values({ allocationId: created.id, employeeId: employee.id, type: "ENTITLEMENT", amountDays: days.toFixed(2), reason: `Completed service year ${serviceYear} annual leave entitlement.`, idempotencyKey: `entitlement:${employee.id}:${serviceYear}`, metadata: { algorithm: "16 + floor((serviceYear - 1) / 2)", earnedEt, expiresEt: expiryEt } }).onConflictDoNothing();
-        await tx.insert(auditLogs).values({ action: "LEAVE_ENTITLEMENT_EARNED", entityType: "leave_allocation", entityId: created.id, newState: { serviceYear, days, earnedEt, expiresEt: expiryEt } });
-      });
-      const knownYears = serviceYearsByEmployee.get(employee.id) ?? new Set<number>();
-      knownYears.add(serviceYear);
-      serviceYearsByEmployee.set(employee.id, knownYears);
-      const missingHistoricalYears = Array.from({ length: Math.max(0, serviceYear - 1) }, (_, index) => index + 1).filter((year) => !knownYears.has(year));
-      if (missingHistoricalYears.length && !reviewedEmployees.has(employee.id)) {
-        await this.db.insert(auditLogs).values({
-          action: "LEAVE_HISTORY_REVIEW_REQUIRED", entityType: "employee", entityId: employee.id,
-          newState: { ruleVersion: "annual-leave-two-year-v1", completedYears: serviceYear, missingServiceYears: missingHistoricalYears },
-          reason: "Historical service-year buckets were absent. No leave entitlement or consumption was fabricated; HR should reconcile the paper record before backfilling.",
+      const existingYears = serviceYearsByEmployee.get(employee.id) ?? new Set<number>();
+      for (let serviceYear = 1; serviceYear <= completedYears; serviceYear += 1) {
+        if (existingYears.has(serviceYear)) continue;
+        const earnedEt = addEthiopianYears(hire, serviceYear);
+        const expiryEt = addEthiopianYears(earnedEt, expirationYears);
+        const days = entitlementForServiceYear(serviceYear);
+        const earnedDate = formatGregorianIso(ethiopianToGregorian(earnedEt));
+        const expiresOn = formatGregorianIso(ethiopianToGregorian(expiryEt));
+        await this.db.transaction(async (tx) => {
+          const [created] = await tx.insert(leaveAllocations).values({
+            employeeId: employee.id, serviceYear, etEntitlementYear: earnedEt.year,
+            earnedDate, earnedEtYear: earnedEt.year, earnedEtMonth: earnedEt.month, earnedEtDay: earnedEt.day,
+            originalDays: days, remainingDays: days, expiresOn,
+            expiresEtYear: expiryEt.year, expiresEtMonth: expiryEt.month, expiresEtDay: expiryEt.day,
+          }).onConflictDoNothing().returning();
+          if (!created) return;
+          await tx.insert(leaveTransactions).values({ allocationId: created.id, employeeId: employee.id, type: "ENTITLEMENT", amountDays: days, reason: `Completed service year ${serviceYear} annual leave entitlement.`, idempotencyKey: `entitlement:${employee.id}:${serviceYear}`, metadata: { algorithm: "16 + floor((serviceYear - 1) / 2)", earnedEt, expiresEt: expiryEt } }).onConflictDoNothing();
+          await tx.insert(auditLogs).values({ action: "LEAVE_ENTITLEMENT_EARNED", entityType: "leave_allocation", entityId: created.id, newState: { serviceYear, days, earnedEt, expiresEt: expiryEt } });
         });
-        reviewedEmployees.add(employee.id);
+        existingYears.add(serviceYear);
       }
+      serviceYearsByEmployee.set(employee.id, existingYears);
     }
   }
 
@@ -143,7 +132,7 @@ export class WorkerService {
       const recipients = [...(employee ? [employee] : []), ...hrAccounts.map(({ id }) => ({ userId: id, employeeId: allocation.employeeId, employeeName }))];
       const title = remainingDays === 0 ? "Annual leave balance expires today" : "Annual leave balance expires soon";
       const timing = remainingDays === 0 ? "today" : `in ${remainingDays} day(s)`;
-      const message = `${employeeName} (${employeeNumber}, ${departmentName}) has ${Number(allocation.remainingDays).toFixed(2)} unused day(s) from ${allocation.etEntitlementYear} E.C. (original ${Number(allocation.originalDays).toFixed(2)}, used ${Number(allocation.usedDays).toFixed(2)}) expiring ${timing} on ${expiryLabel}.`;
+      const message = `${employeeName} (${employeeNumber}, ${departmentName}) has ${allocation.remainingDays} unused day(s) from ${allocation.etEntitlementYear} E.C. (original ${allocation.originalDays}, used ${allocation.usedDays}) expiring ${timing} on ${expiryLabel}.`;
       for (const recipient of recipients) await this.insertNotification({ recipientId: recipient.userId, employeeId: allocation.employeeId, type: "LEAVE_EXPIRATION", title, message, eventKey: `allocation:${allocation.id}:expires:${milestone}:${recipient.userId}`, payload: { allocationId: allocation.id, daysUntilExpiry: remainingDays, milestone, expiresOnEt: { year: allocation.expiresEtYear, month: allocation.expiresEtMonth, day: allocation.expiresEtDay } } });
     }
     const certRows = await this.db.select().from(certificates).where(and(eq(certificates.status, "VERIFIED"), sql`${certificates.expiresOn} IS NOT NULL`));
@@ -165,14 +154,14 @@ export class WorkerService {
       if (!current) return;
       const reservations = await tx.select().from(leaveReservations).where(and(eq(leaveReservations.requestId, current.id), eq(leaveReservations.status, "RESERVED")));
       const total = reservations.reduce((sum, reservation) => sum + Number(reservation.days), 0);
-      if (Math.round(total * 100) !== Math.round(Number(current.requestedDays) * 100)) throw new Error(`Reserved leave balance mismatch for request ${current.id}.`);
+      if (!Number.isInteger(total) || total !== current.requestedDays) throw new Error(`Reserved leave balance mismatch for request ${current.id}.`);
       for (const reservation of reservations) {
         const [allocation] = await tx.select().from(leaveAllocations).where(eq(leaveAllocations.id, reservation.allocationId)).limit(1);
         if (!allocation || Number(allocation.remainingDays) < Number(reservation.days)) throw new Error(`Insufficient allocation for approved request ${current.id}.`);
         const [updated] = await tx.update(leaveAllocations).set({ usedDays: sql`${leaveAllocations.usedDays} + ${reservation.days}`, remainingDays: sql`${leaveAllocations.remainingDays} - ${reservation.days}`, updatedAt: new Date() }).where(eq(leaveAllocations.id, allocation.id)).returning();
         await tx.insert(leaveDeductions).values({ requestId: current.id, allocationId: allocation.id, days: reservation.days }).onConflictDoNothing();
         await tx.update(leaveReservations).set({ status: "DEDUCTED", updatedAt: new Date() }).where(eq(leaveReservations.id, reservation.id));
-        await tx.insert(leaveTransactions).values({ allocationId: allocation.id, employeeId: current.employeeId, requestId: current.id, type: "DEDUCTION", amountDays: `-${reservation.days}`, reason: `Leave taken from request ${current.id} using oldest eligible allocation first.`, idempotencyKey: `leave-deduction:${current.id}:${allocation.id}`, metadata: { allocationRemaining: updated.remainingDays } }).onConflictDoNothing();
+        await tx.insert(leaveTransactions).values({ allocationId: allocation.id, employeeId: current.employeeId, requestId: current.id, type: "DEDUCTION", amountDays: -Number(reservation.days), reason: `Leave taken from request ${current.id} using oldest eligible allocation first.`, idempotencyKey: `leave-deduction:${current.id}:${allocation.id}`, metadata: { allocationRemaining: updated.remainingDays } }).onConflictDoNothing();
       }
       await tx.update(leaveRequests).set({ deductedAt: new Date(), updatedAt: new Date() }).where(eq(leaveRequests.id, current.id));
       await tx.update(employees).set({ employmentStatus: "ON_LEAVE", updatedAt: new Date() }).where(and(eq(employees.id, current.employeeId), eq(employees.employmentStatus, "ACTIVE")));

@@ -1,4 +1,4 @@
-import { IsIn, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from "class-validator";
+import { IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from "class-validator";
 
 export class CreateLeaveRequestDto {
   @IsOptional() @IsUUID()
@@ -29,7 +29,7 @@ export class CancelLeaveRequestDto {
 }
 
 export class AdjustLeaveAllocationDto {
-  @IsNumber({ maxDecimalPlaces: 2 }) @Min(-365) @Max(365)
+  @IsInt() @Min(-365) @Max(365)
   amountDays!: number;
 
   @IsString() @MinLength(4) @MaxLength(1000)

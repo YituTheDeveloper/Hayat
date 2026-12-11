@@ -63,7 +63,7 @@ export class AccountsService {
       const constraint = pgError.constraint ?? pgError.cause?.constraint;
       if (code === "23505") {
         if (constraint === "users_employee_unique") throw new BadRequestException("This employee already has a portal account. Use Manage on their existing account instead.");
-        if (constraint === "users_login_id_lower_unique") throw new BadRequestException("An account already uses this Login ID.");
+        if (constraint === "users_login_id_unique") throw new BadRequestException("An account already uses this Login ID.");
         throw new BadRequestException("An account already uses this Login ID or employee record.");
       }
       throw error;

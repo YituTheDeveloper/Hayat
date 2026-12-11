@@ -20,7 +20,7 @@ try {
   const [salt] = [randomBytes(16).toString("hex")];
   const derived = await scrypt(password, salt, 64, { N: 16_384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
   const passwordHash = `scrypt$${salt}$${Buffer.from(derived).toString("hex")}`;
-  const result = await pool.query("INSERT INTO users (login_id, password_hash, role) VALUES ($1, $2, 'SUPER_ADMIN') ON CONFLICT (lower(login_id)) DO NOTHING RETURNING id", [loginId, passwordHash]);
+  const result = await pool.query("INSERT INTO users (login_id, password_hash, role) VALUES ($1, $2, 'SUPER_ADMIN') ON CONFLICT (login_id) DO NOTHING RETURNING id", [loginId, passwordHash]);
   await pool.query("COMMIT");
   process.stdout.write(result.rowCount ? `Initial Super Admin account created (Login ID: ${loginId}).\n` : `An account already uses Login ID ${loginId}; no account was changed.\n`);
   process.stdout.write(`${departments.length} default departments checked; active leave policy checked.\n`);

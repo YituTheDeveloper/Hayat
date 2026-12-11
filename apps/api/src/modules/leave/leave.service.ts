@@ -166,15 +166,15 @@ export class LeaveService {
       })), endGregorian);
       if (planned.uncoveredDays > 0) {
         if (planned.reservations.length === 0) throw new BadRequestException("You have no available annual leave days for the selected dates.");
-        throw new BadRequestException(`Insufficient available leave balance; short by ${planned.uncoveredDays.toFixed(2)} day(s).`);
+        throw new BadRequestException(`Insufficient available leave balance; short by ${planned.uncoveredDays} day(s).`);
       }
-      const reservations = planned.reservations.map((reservation) => ({ allocationId: reservation.allocationId, days: reservation.days.toFixed(2) }));
+      const reservations = planned.reservations.map((reservation) => ({ allocationId: reservation.allocationId, days: reservation.days }));
 
       const [request] = await tx.insert(leaveRequests).values({
         employeeId: employee.id,
         startDate: startGregorian, startEtYear: start.year, startEtMonth: start.month, startEtDay: start.day,
         returnDate: returnGregorian, returnEtYear: returnDate.year, returnEtMonth: returnDate.month, returnEtDay: returnDate.day,
-        requestedDays: requestedDays.toFixed(2), approvalStages, reason: input.reason.trim(), createdBy: actor.userId,
+        requestedDays, approvalStages, reason: input.reason.trim(), createdBy: actor.userId,
       }).returning();
       if (reservations.length) await tx.insert(leaveReservations).values(reservations.map((reservation) => ({ requestId: request.id, ...reservation })));
       await tx.insert(auditLogs).values({ actorId: actor.userId, actorRole: actor.role, action: "LEAVE_REQUEST_SUBMITTED", entityType: "leave_request", entityId: request.id, newState: { requestedDays, approvalStages, startDateEt: input.startDateEt, returnDateEt: input.returnDateEt } });
@@ -270,9 +270,9 @@ export class LeaveService {
         earningStartEtMonth: earningStartEt.month,
         earningStartEtDay: earningStartEt.day,
         reservedDays: row.reservedDays,
-        expiredDays: effectiveExpired.toFixed(2),
-        remainingDays: effectiveRemaining.toFixed(2),
-        availableDays: availableDays.toFixed(2),
+        expiredDays: effectiveExpired,
+        remainingDays: effectiveRemaining,
+        availableDays,
         bucketStatus,
         isExpired: expired,
       };
@@ -295,21 +295,21 @@ export class LeaveService {
   }
 
   async adjustAllocation(allocationId: string, input: AdjustLeaveAllocationDto, actor: ActorContext) {
-    if (!Number.isFinite(input.amountDays) || input.amountDays === 0) throw new BadRequestException("Adjustment must be a non-zero number of days.");
+    if (!Number.isInteger(input.amountDays) || input.amountDays === 0) throw new BadRequestException("Adjustment must be a non-zero whole number of days.");
     return this.database.db.transaction(async (tx) => {
       const [allocation] = await tx.select().from(leaveAllocations).where(eq(leaveAllocations.id, allocationId)).limit(1);
       if (!allocation) throw new NotFoundException("Leave allocation not found.");
       if (allocation.status !== "ACTIVE") throw new BadRequestException("Expired allocations cannot be adjusted.");
       const [reserved] = await tx.select({ days: sql<string>`coalesce(sum(${leaveReservations.days}),0)` }).from(leaveReservations)
         .where(and(eq(leaveReservations.allocationId, allocationId), eq(leaveReservations.status, "RESERVED")));
-      const nextRemaining = Math.round((Number(allocation.remainingDays) + input.amountDays) * 100) / 100;
+      const nextRemaining = Number(allocation.remainingDays) + input.amountDays;
       if (nextRemaining < Number(reserved.days)) throw new BadRequestException("Adjustment would reduce the balance below leave already reserved for requests.");
       if (nextRemaining < 0) throw new BadRequestException("Adjustment would make the leave balance negative.");
       const [updated] = await tx.update(leaveAllocations).set({
-        adjustedDays: sql`${leaveAllocations.adjustedDays} + ${input.amountDays.toFixed(2)}`,
-        remainingDays: nextRemaining.toFixed(2), updatedAt: new Date(),
+        adjustedDays: sql`${leaveAllocations.adjustedDays} + ${input.amountDays}`,
+        remainingDays: nextRemaining, updatedAt: new Date(),
       }).where(eq(leaveAllocations.id, allocationId)).returning();
-      await tx.insert(leaveTransactions).values({ allocationId, employeeId: allocation.employeeId, type: "ADJUSTMENT", amountDays: input.amountDays.toFixed(2), reason: input.reason.trim(), idempotencyKey: `manual-adjustment:${randomUUID()}`, actorId: actor.userId, metadata: { previousRemaining: allocation.remainingDays, remainingDays: updated.remainingDays } });
+      await tx.insert(leaveTransactions).values({ allocationId, employeeId: allocation.employeeId, type: "ADJUSTMENT", amountDays: input.amountDays, reason: input.reason.trim(), idempotencyKey: `manual-adjustment:${randomUUID()}`, actorId: actor.userId, metadata: { previousRemaining: allocation.remainingDays, remainingDays: updated.remainingDays } });
       await tx.insert(auditLogs).values({ actorId: actor.userId, actorRole: actor.role, action: "LEAVE_BALANCE_ADJUSTED", entityType: "leave_allocation", entityId: allocationId, previousState: { adjustedDays: allocation.adjustedDays, remainingDays: allocation.remainingDays }, newState: { adjustedDays: updated.adjustedDays, remainingDays: updated.remainingDays }, reason: input.reason.trim() });
       return updated;
     }, { isolationLevel: "serializable" });

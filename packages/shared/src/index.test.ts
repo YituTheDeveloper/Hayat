@@ -24,9 +24,9 @@ describe("Hayat leave rules", () => {
     expect(completedEthiopianServiceYears(hire, { year: 2020, month: 3, day: 12 })).toBe(10);
   });
 
-  it("reconciles proportional first-year accrual at 12 months", () => {
+  it("rounds proportional first-year accrual to whole days", () => {
     expect(proportionalAccrualDays(16, 6)).toBe(8);
-    expect(proportionalAccrualDays(16, 11)).toBe(14.67);
+    expect(proportionalAccrualDays(16, 11)).toBe(15);
     expect(proportionalAccrualDays(16, 12)).toBe(16);
   });
 
@@ -73,6 +73,22 @@ describe("Hayat leave rules", () => {
       const expectedEntitlement = [16, 16, 17, 17, 18][serviceYear - 1];
       expect(entitlementForServiceYear(serviceYear)).toBe(expectedEntitlement);
     }
+  });
+
+  it("creates consecutive earning periods from Tahsas 1, 2001 through the 18th service year", () => {
+    const hire: EthiopianDate = { year: 2001, month: 4, day: 1 };
+    const buckets = generateEntitlementBuckets(hire, { year: 2019, month: 4, day: 1 });
+    expect(buckets.map((bucket) => bucket.serviceYear)).toEqual(Array.from({ length: 18 }, (_, index) => index + 1));
+    expect(buckets[2]).toMatchObject({
+      earningStartEt: { year: 2003, month: 4, day: 1 },
+      earningEndEt: { year: 2004, month: 4, day: 1 },
+      availableFromEt: { year: 2004, month: 4, day: 1 },
+    });
+    expect(buckets[15]).toMatchObject({
+      earningStartEt: { year: 2016, month: 4, day: 1 },
+      earningEndEt: { year: 2017, month: 4, day: 1 },
+      availableFromEt: { year: 2017, month: 4, day: 1 },
+    });
   });
 
   it("ensures entitlement never goes below 16 days", () => {

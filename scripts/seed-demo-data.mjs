@@ -137,7 +137,7 @@ async function hashPassword(password) {
 }
 
 async function ensureDemoAccount({ loginId, role, employeeId, password }) {
-  const [existing] = (await client.query("SELECT id, role, employee_id FROM users WHERE lower(login_id) = lower($1) LIMIT 1", [loginId])).rows;
+  const [existing] = (await client.query("SELECT id, role, employee_id FROM users WHERE login_id = $1 LIMIT 1", [loginId])).rows;
   if (existing) {
     if (existing.role !== role || existing.employee_id !== employeeId) throw new Error(`Existing demo account does not match expected role/link: ${loginId}`);
     return existing;
@@ -228,10 +228,7 @@ try {
     if (!["ACTIVE", "ON_LEAVE"].includes(employee.employmentStatus)) continue;
     const yearsOfService = completedYears(employee.employmentEt, today);
     if (!yearsOfService) continue;
-    const serviceYears = new Set();
-    for (let year = Math.max(1, yearsOfService - 2); year <= yearsOfService; year += 1) serviceYears.add(year);
-    if (yearsOfService >= 5) { serviceYears.add(1); serviceYears.add(2); }
-    for (const serviceYear of [...serviceYears].sort((a, b) => a - b)) {
+    for (let serviceYear = 1; serviceYear <= yearsOfService; serviceYear += 1) {
       const earnedEt = addEthiopianYears(employee.employmentEt, serviceYear);
       const expiresEt = addEthiopianYears(earnedEt, 2);
       const expired = compareEthiopianDates(expiresEt, today) <= 0;
@@ -245,7 +242,7 @@ try {
         `INSERT INTO leave_allocations (employee_id, service_year, et_entitlement_year, earned_date, earned_et_year, earned_et_month, earned_et_day, original_days, adjusted_days, used_days, expired_days, remaining_days, expires_on, expires_et_year, expires_et_month, expires_et_day, status)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,$10,$11,$12,$13,$14,$15,$16)
          ON CONFLICT (employee_id, service_year) DO NOTHING RETURNING id`,
-        [employee.id, serviceYear, earnedEt.year, earnedDate, earnedEt.year, earnedEt.month, earnedEt.day, originalDays.toFixed(2), usedDays.toFixed(2), expiredDays.toFixed(2), remainingDays.toFixed(2), expiresOn, expiresEt.year, expiresEt.month, expiresEt.day, expired ? "EXPIRED" : "ACTIVE"],
+        [employee.id, serviceYear, earnedEt.year, earnedDate, earnedEt.year, earnedEt.month, earnedEt.day, originalDays.toFixed(0), usedDays.toFixed(0), expiredDays.toFixed(0), remainingDays.toFixed(0), expiresOn, expiresEt.year, expiresEt.month, expiresEt.day, expired ? "EXPIRED" : "ACTIVE"],
       );
       let allocationId = rows[0]?.id;
       if (!allocationId) allocationId = (await client.query("SELECT id FROM leave_allocations WHERE employee_id=$1 AND service_year=$2", [employee.id, serviceYear])).rows[0]?.id;
@@ -254,11 +251,11 @@ try {
         seedCounts.allocationsAdded += 1;
         await client.query(
           "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'ENTITLEMENT',$3,$4,$5,$6,$7)",
-          [allocationId, employee.id, originalDays.toFixed(2), "Demo entitlement allocation for workflow testing.", `demo-entitlement:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
+          [allocationId, employee.id, originalDays.toFixed(0), "Demo entitlement allocation for workflow testing.", `demo-entitlement:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
         );
         if (expired) await client.query(
           "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'EXPIRATION',$3,$4,$5,$6,$7)",
-          [allocationId, employee.id, (-originalDays).toFixed(2), "Demo expired allocation for workflow testing.", `demo-expiration:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
+          [allocationId, employee.id, (-originalDays).toFixed(0), "Demo expired allocation for workflow testing.", `demo-expiration:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
         );
       }
       if (serviceYear === yearsOfService && !expired) currentAllocations.set(employee.id, { id: allocationId, earnedDate, expiresOn, remainingDays });
@@ -304,7 +301,7 @@ try {
       `INSERT INTO leave_requests (employee_id, start_date, start_et_year, start_et_month, start_et_day, return_date, return_et_year, return_et_month, return_et_day, requested_days, approval_stages, reason, status, created_by, deducted_at, cancelled_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
        ON CONFLICT DO NOTHING RETURNING id`,
-      [employee.id, startGregorian, startEt.year, startEt.month, startEt.day, returnGregorian, returnEt.year, returnEt.month, returnEt.day, requestedDays.toFixed(2), JSON.stringify(approvalStages), reason, plan.status, superAdminId, deductedAt, cancelledAt],
+      [employee.id, startGregorian, startEt.year, startEt.month, startEt.day, returnGregorian, returnEt.year, returnEt.month, returnEt.day, requestedDays.toFixed(0), JSON.stringify(approvalStages), reason, plan.status, superAdminId, deductedAt, cancelledAt],
     );
     if (!inserted.rowCount) continue;
     const requestId = inserted.rows[0].id;
@@ -330,14 +327,14 @@ try {
     );
 
     const reservationStatus = completed ? "CONSUMED" : ["CANCELLED", "REJECTED"].includes(plan.status) ? "RELEASED" : "RESERVED";
-    await client.query("INSERT INTO leave_reservations (request_id, allocation_id, days, status) VALUES ($1,$2,$3,$4)", [requestId, allocation.id, requestedDays.toFixed(2), reservationStatus]);
+    await client.query("INSERT INTO leave_reservations (request_id, allocation_id, days, status) VALUES ($1,$2,$3,$4)", [requestId, allocation.id, requestedDays.toFixed(0), reservationStatus]);
     if (completed) {
       const nextUsed = Number(allocation.remainingDays) - requestedDays;
-      await client.query("UPDATE leave_allocations SET used_days = used_days + $1, remaining_days = remaining_days - $1, updated_at = now() WHERE id=$2", [requestedDays.toFixed(2), allocation.id]);
-      await client.query("INSERT INTO leave_deductions (request_id, allocation_id, days) VALUES ($1,$2,$3)", [requestId, allocation.id, requestedDays.toFixed(2)]);
+      await client.query("UPDATE leave_allocations SET used_days = used_days + $1, remaining_days = remaining_days - $1, updated_at = now() WHERE id=$2", [requestedDays.toFixed(0), allocation.id]);
+      await client.query("INSERT INTO leave_deductions (request_id, allocation_id, days) VALUES ($1,$2,$3)", [requestId, allocation.id, requestedDays.toFixed(0)]);
       await client.query(
         "INSERT INTO leave_transactions (allocation_id, employee_id, request_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,$3,'DEDUCTION',$4,$5,$6,$7,$8)",
-        [allocation.id, employee.id, requestId, (-requestedDays).toFixed(2), "Demo completed leave for testing balances.", `demo-deduction:${requestId}`, superAdminId, JSON.stringify({ remainingDays: nextUsed.toFixed(2), syntheticDemo: true })],
+        [allocation.id, employee.id, requestId, (-requestedDays).toFixed(0), "Demo completed leave for testing balances.", `demo-deduction:${requestId}`, superAdminId, JSON.stringify({ remainingDays: nextUsed.toFixed(0), syntheticDemo: true })],
       );
     }
     await client.query(

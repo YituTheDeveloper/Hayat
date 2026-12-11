@@ -71,6 +71,27 @@
       "when": 1796900000000,
       "tag": "0009_login_summary_reset_generation",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796996255103,
+      "tag": "0010_whole_leave_days",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796997252015,
+      "tag": "0011_case_sensitive_login_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796997425014,
+      "tag": "0012_integer_login_summary_days",
+      "breakpoints": true
     }
   ]
 }

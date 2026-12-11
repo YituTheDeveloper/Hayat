@@ -450,6 +450,10 @@ td { color:#405966; font-weight:550; }
 .et-date-parts { display:grid; grid-template-columns:minmax(50px,.65fr) minmax(104px,1.3fr) minmax(72px,.9fr); gap:7px; width:100%; }
 .et-date-part { display:grid; gap:5px; min-width:0; }
 .et-date-part-label { color:#526b78; font-size:11px; font-weight:750; }
+.et-date-parts-inline { gap:10px; }
+.et-date-parts-inline .et-date-part { display:flex; align-items:center; gap:6px; }
+.et-date-parts-inline .et-date-part-label { flex:none; font-size:10px; white-space:nowrap; }
+.et-date-parts-inline .input,.et-date-parts-inline .select { flex:1 1 0; min-width:0; }
 .et-date-parts .input,.et-date-parts .select { min-width:0; padding-right:8px; padding-left:8px; }
 @media (max-width:480px) { .et-date-parts { grid-template-columns:minmax(46px,.6fr) minmax(100px,1.3fr) minmax(68px,.9fr); gap:5px; } .et-date-parts .input,.et-date-parts .select { padding-right:6px; padding-left:6px; } }
 

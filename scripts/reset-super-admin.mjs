@@ -22,7 +22,7 @@ try {
   const result = await pool.query(
     `UPDATE users 
      SET password_hash = $1, active = true, updated_at = NOW() 
-     WHERE lower(login_id) = lower($2) 
+     WHERE login_id = $2
      RETURNING id, login_id, role, active`,
     [passwordHash, loginId]
   );

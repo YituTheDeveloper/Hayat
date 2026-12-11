@@ -13,7 +13,7 @@ const pool = new Pool({ connectionString, max: 1, application_name: "hayat-super
 
 try {
   const result = await pool.query(
-    "SELECT id, login_id, role, active, password_hash FROM users WHERE lower(login_id) = lower($1)",
+    "SELECT id, login_id, role, active, password_hash FROM users WHERE login_id = $1",
     [loginId]
   );
 

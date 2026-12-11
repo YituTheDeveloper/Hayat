@@ -13,7 +13,7 @@ export class SettingsService {
 
   async getPolicy() {
     const [policy] = await this.database.db.select().from(leavePolicies).where(eq(leavePolicies.active, true)).limit(1);
-    return policy ?? { name: "Hospital Annual Leave Policy", entitlementSchedule: "PROGRESSIVE_16_17_18", firstYearEntitlement: "16.00", expirationYears: DEFAULT_EXPIRATION_YEARS, weeklyRestDays: [0, 6], approvalStages: ["DEPARTMENT", "HR", "FINAL"] };
+    return policy ?? { name: "Hospital Annual Leave Policy", entitlementSchedule: "PROGRESSIVE_16_17_18", firstYearEntitlement: 16, expirationYears: DEFAULT_EXPIRATION_YEARS, weeklyRestDays: [0, 6], approvalStages: ["DEPARTMENT", "HR", "FINAL"] };
   }
 
   async updatePolicy(input: UpdateLeavePolicyDto, actor: ActorContext) {

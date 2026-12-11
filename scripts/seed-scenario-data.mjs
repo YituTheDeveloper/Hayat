@@ -122,7 +122,7 @@ try {
     employeeRecords.push(record);
 
     if (scenario.role) {
-      const existingAccount = await client.query("SELECT id, role, employee_id FROM users WHERE lower(login_id) = lower($1) LIMIT 1", [employeeId]);
+      const existingAccount = await client.query("SELECT id, role, employee_id FROM users WHERE login_id = $1 LIMIT 1", [employeeId]);
       if (existingAccount.rowCount) {
         const account = existingAccount.rows[0];
         if (account.role !== scenario.role || account.employee_id !== id) throw new Error(`Scenario login ID already belongs to another account: ${employeeId}`);
@@ -135,10 +135,7 @@ try {
 
     const completedYears = completedEthiopianServiceYears(employmentEt, today);
     if (["ACTIVE", "ON_LEAVE"].includes(scenario.status) && completedYears > 0) {
-      const serviceYears = new Set();
-      for (let year = Math.max(1, completedYears - 2); year <= completedYears; year += 1) serviceYears.add(year);
-      if (completedYears >= 5) { serviceYears.add(1); serviceYears.add(2); }
-      for (const serviceYear of [...serviceYears].sort((a, b) => a - b)) {
+      for (let serviceYear = 1; serviceYear <= completedYears; serviceYear += 1) {
         const earnedEt = addEthiopianYears(employmentEt, serviceYear);
         const expiresEt = addEthiopianYears(earnedEt, 2);
         const expired = compareEthiopianDates(expiresEt, today) <= 0;
@@ -152,22 +149,22 @@ try {
           `INSERT INTO leave_allocations (employee_id, service_year, et_entitlement_year, earned_date, earned_et_year, earned_et_month, earned_et_day, original_days, adjusted_days, used_days, expired_days, remaining_days, expires_on, expires_et_year, expires_et_month, expires_et_day, status)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,0,$9,$10,$11,$12,$13,$14,$15,$16)
            ON CONFLICT (employee_id, service_year) DO NOTHING RETURNING id`,
-          [id, serviceYear, earnedEt.year, earnedDate, earnedEt.year, earnedEt.month, earnedEt.day, originalDays.toFixed(2), usedDays.toFixed(2), expiredDays.toFixed(2), remainingDays.toFixed(2), expiresOn, expiresEt.year, expiresEt.month, expiresEt.day, expired ? "EXPIRED" : "ACTIVE"],
+          [id, serviceYear, earnedEt.year, earnedDate, earnedEt.year, earnedEt.month, earnedEt.day, originalDays.toFixed(0), usedDays.toFixed(0), expiredDays.toFixed(0), remainingDays.toFixed(0), expiresOn, expiresEt.year, expiresEt.month, expiresEt.day, expired ? "EXPIRED" : "ACTIVE"],
         );
         if (!allocation.rowCount) continue;
         counts.allocationsAdded += 1;
         const allocationId = allocation.rows[0].id;
         await client.query(
           "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'ENTITLEMENT',$3,$4,$5,$6,$7) ON CONFLICT (idempotency_key) DO NOTHING",
-          [allocationId, id, originalDays.toFixed(2), `Synthetic service year ${serviceYear} entitlement.`, `scenario-entitlement:${employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ syntheticScenario: true, caseLabel: scenario.caseLabel })],
+          [allocationId, id, originalDays.toFixed(0), `Synthetic service year ${serviceYear} entitlement.`, `scenario-entitlement:${employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ syntheticScenario: true, caseLabel: scenario.caseLabel })],
         );
         if (usedDays > 0) await client.query(
           "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'DEDUCTION',$3,$4,$5,$6,$7) ON CONFLICT (idempotency_key) DO NOTHING",
-          [allocationId, id, (-usedDays).toFixed(2), "Synthetic partially-used balance for leave testing.", `scenario-usage:${employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ syntheticScenario: true })],
+          [allocationId, id, (-usedDays).toFixed(0), "Synthetic partially-used balance for leave testing.", `scenario-usage:${employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ syntheticScenario: true })],
         );
         if (expired && expiredDays > 0) await client.query(
           "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'EXPIRATION',$3,$4,$5,$6,$7) ON CONFLICT (idempotency_key) DO NOTHING",
-          [allocationId, id, (-expiredDays).toFixed(2), "Synthetic expired leave balance for testing.", `scenario-expiry:${employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ syntheticScenario: true })],
+          [allocationId, id, (-expiredDays).toFixed(0), "Synthetic expired leave balance for testing.", `scenario-expiry:${employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ syntheticScenario: true })],
         );
       }
     }
