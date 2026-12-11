@@ -20,7 +20,7 @@ export class AuthController {
     response.cookie("hayat_session", session.token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
+      sameSite: "none",
       path: "/",
       maxAge: 8 * 60 * 60 * 1000,
     });
@@ -30,7 +30,7 @@ export class AuthController {
   @Public()
   @Post("logout")
   logout(@Res({ passthrough: true }) response: Response) {
-    response.clearCookie("hayat_session", { httpOnly: true, sameSite: "lax", path: "/" });
+    response.clearCookie("hayat_session", { httpOnly: true, sameSite: "none", secure: process.env.NODE_ENV === "production", path: "/" });
     return { success: true };
   }
 

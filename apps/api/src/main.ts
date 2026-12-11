@@ -43,7 +43,8 @@ async function bootstrap(): Promise<void> {
     SwaggerModule.setup("api/v1/docs", app, SwaggerModule.createDocument(app, swagger));
   }
   app.enableShutdownHooks();
-  await app.listen(Number(process.env.API_PORT ?? 4000));
+  const port = Number(process.env.API_PORT ?? process.env.PORT ?? 4000);
+  await app.listen(port);
 }
 
 void bootstrap();
