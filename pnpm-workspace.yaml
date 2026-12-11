@@ -4,6 +4,7 @@ packages:
 
 allowBuilds:
   '@scarf/scarf': false
+  esbuild: true
 minimumReleaseAgeExclude:
   - '@next/env@16.5.1'
   - '@next/eslint-plugin-next@16.5.1'
