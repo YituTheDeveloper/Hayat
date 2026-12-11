@@ -16,7 +16,7 @@ const departments = ["Anesthesia", "OR Department", "Surgical Ward", "Pediatric 
 try {
   await pool.query("BEGIN");
   for (const name of departments) await pool.query("INSERT INTO departments (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", [name]);
-  await pool.query("INSERT INTO leave_policies (name, active, entitlement_schedule, first_year_entitlement, expiration_years, weekly_rest_days, approval_stages) VALUES ('Hospital Annual Leave Policy', true, 'PROGRESSIVE_16_17_18', 16.00, 2, '[0,6]'::jsonb, '[\"DEPARTMENT\",\"HR\",\"FINAL\"]'::jsonb) ON CONFLICT (active) WHERE active = true DO NOTHING");
+  await pool.query("INSERT INTO leave_policies (name, active, entitlement_schedule, first_year_entitlement, expiration_years, weekly_rest_days, approval_stages) VALUES ('Hospital Annual Leave Policy', true, 'PROGRESSIVE_16_17_18', 16.00, 2, '[0]'::jsonb, '[\"DEPARTMENT\",\"HR\",\"FINAL\"]'::jsonb) ON CONFLICT (active) WHERE active = true DO NOTHING");
   const [salt] = [randomBytes(16).toString("hex")];
   const derived = await scrypt(password, salt, 64, { N: 16_384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
   const passwordHash = `scrypt$${salt}$${Buffer.from(derived).toString("hex")}`;

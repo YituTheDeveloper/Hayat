@@ -96,7 +96,7 @@ export const leavePolicies = pgTable("leave_policies", {
   entitlementSchedule: text("entitlement_schedule").$type<EntitlementSchedule>().notNull().default("PROGRESSIVE_16_17_18"),
   firstYearEntitlement: integer("first_year_entitlement").notNull().default(16),
   expirationYears: integer("expiration_years").notNull().default(2),
-  weeklyRestDays: jsonb("weekly_rest_days").$type<number[]>().notNull().default([0, 6]),
+  weeklyRestDays: jsonb("weekly_rest_days").$type<number[]>().notNull().default([0]),
   approvalStages: jsonb("approval_stages").$type<("DEPARTMENT" | "HR" | "FINAL")[]>().notNull().default(["DEPARTMENT", "HR", "FINAL"]),
   effectiveEtYear: integer("effective_et_year").notNull().default(2019),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

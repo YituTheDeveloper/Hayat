@@ -5,9 +5,13 @@ import {
   ethiopianToJdn,
   formatEthiopianIso,
   formatGregorianIso,
+  gregorianToEthiopian,
+  gregorianToJdn,
   isExpiredOn,
   jdnToEthiopian,
+  jdnToGregorian,
   type EthiopianDate,
+  type GregorianDate,
 } from "@hayat/ethiopian-calendar";
 
 export type UserRole = "EMPLOYEE" | "DEPARTMENT_HEAD" | "HR_ADMIN" | "ADMIN" | "SUPER_ADMIN";
@@ -28,7 +32,7 @@ export type CertificateCategory =
   | "FIRST_AID_NURSING_ANESTHESIA_LAB"
   | "OTHER";
 
-export const DEFAULT_WEEKLY_REST_DAYS = [0, 6] as const;
+export const DEFAULT_WEEKLY_REST_DAYS = [0] as const;
 export const DEFAULT_EXPIRATION_YEARS = 2;
 export const DEFAULT_ENTITLEMENT_SCHEDULE: EntitlementSchedule = "PROGRESSIVE_16_17_18";
 
@@ -250,6 +254,81 @@ export function consumeLeaveFromBuckets(
     allocations: planned.reservations.map((r) => ({ serviceYear: Number(r.allocationId), days: r.days })),
     uncoveredDays: planned.uncoveredDays,
   };
+}
+
+const etHolidayKey = (date: EthiopianDate) => `${date.year}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`;
+
+/** Fixed Ethiopian public holidays expressed directly in the Ethiopian calendar. */
+const FIXED_ETHIOPIAN_HOLIDAYS: ReadonlyArray<readonly [number, number]> = [
+  [1, 1],    // Enkutatash — Ethiopian New Year (Meskerem 1)
+  [2, 11],   // Timkat — Epiphany (Tir 11)
+  [1, 17],   // Meskel — Finding of the True Cross (Meskerem 17)
+  [4, 29],   // Genna — Ethiopian Christmas (Tahsas 29)
+];
+
+function julianDateToJdn(year: number, month: number, day: number): number {
+  const a = Math.floor((14 - month) / 12);
+  const y = year + 4800 - a;
+  const m = month + 12 * a - 3;
+  return day + Math.floor((153 * m + 2) / 5) + 365 * y + Math.floor(y / 4) - 32083;
+}
+
+/** Ethiopian Orthodox Easter Sunday via the Julian computus, returned as an Ethiopian date. */
+function orthodoxEasterEthiopian(gcYear: number): EthiopianDate {
+  const a = gcYear % 4;
+  const b = gcYear % 7;
+  const c = gcYear % 19;
+  const d = (19 * c + 15) % 30;
+  const e = (2 * a + 4 * b - d + 34) % 7;
+  const month = Math.floor((d + e + 114) / 31);
+  const day = ((d + e + 114) % 31) + 1;
+  return gregorianToEthiopian(jdnToGregorian(julianDateToJdn(gcYear, month, day)));
+}
+
+/** Tabular (civil) Islamic calendar → JDN. Epoch: 1 Muharram 1 AH = JDN 1948440. */
+function islamicToJdn(year: number, month: number, day: number): number {
+  return day + Math.ceil(29.5 * (month - 1)) + (year - 1) * 354 + Math.floor((3 + 11 * year) / 30) + 1948439;
+}
+
+function islamicHolidayEthiopian(ahYear: number, month: number, day: number): EthiopianDate {
+  return gregorianToEthiopian(jdnToGregorian(islamicToJdn(ahYear, month, day)));
+}
+
+/**
+ * Auto-computed Ethiopian public holidays for one Ethiopian year:
+ * fixed dates, Orthodox Easter, Eid al-Fitr (Shawwal 1) and Eid al-Adha (Dhu al-Hijjah 10).
+ * Eid dates use the tabular Islamic calendar and may differ by a day from moon-sighted dates;
+ * register corrections manually through the holidays settings when needed.
+ */
+export function ethiopianPublicHolidayKeys(etYear: number): Set<string> {
+  const keys = new Set<string>();
+  for (const [month, day] of FIXED_ETHIOPIAN_HOLIDAYS) {
+    keys.add(etHolidayKey({ year: etYear, month, day }));
+  }
+  const rangeStart = ethiopianToGregorian({ year: etYear, month: 1, day: 1 });
+  const rangeEnd = ethiopianToGregorian({ year: etYear + 1, month: 1, day: 1 });
+  const inRange = (date: EthiopianDate) => date.year === etYear;
+  for (let gcYear = rangeStart.year - 1; gcYear <= rangeEnd.year + 1; gcYear += 1) {
+    const easter = orthodoxEasterEthiopian(gcYear);
+    if (inRange(easter)) keys.add(etHolidayKey(easter));
+  }
+  const ahStart = Math.floor((rangeStart.year - 622) * 1.032) - 1;
+  const ahEnd = Math.ceil((rangeEnd.year - 622) * 1.032) + 1;
+  for (let ahYear = ahStart; ahYear <= ahEnd; ahYear += 1) {
+    for (const [month, day] of [[10, 1], [12, 10]] as const) {
+      const eid = islamicHolidayEthiopian(ahYear, month, day);
+      if (inRange(eid)) keys.add(etHolidayKey(eid));
+    }
+  }
+  return keys;
+}
+
+export function ethiopianPublicHolidayKeysForRange(start: EthiopianDate, end: EthiopianDate): Set<string> {
+  const keys = new Set<string>();
+  for (let year = start.year; year <= end.year; year += 1) {
+    for (const key of ethiopianPublicHolidayKeys(year)) keys.add(key);
+  }
+  return keys;
 }
 
 export function summarizeLeaveBuckets(buckets: readonly LeaveBucket[], asOfEt: EthiopianDate) {

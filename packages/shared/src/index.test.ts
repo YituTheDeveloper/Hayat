@@ -5,6 +5,7 @@ import {
   consumeLeaveFromBuckets,
   countWorkingDays,
   entitlementForServiceYear,
+  ethiopianPublicHolidayKeys,
   generateEntitlementBuckets,
   proportionalAccrualDays,
   summarizeLeaveBuckets,
@@ -51,6 +52,19 @@ describe("Hayat leave rules", () => {
   it("counts inclusive work dates excluding configured rest days and holidays", () => {
     const result = countWorkingDays({ year: 2019, month: 1, day: 1 }, { year: 2019, month: 1, day: 7 }, new Set([0, 6]), new Set(["2019-01-04"]));
     expect(result).toBe(4);
+  });
+
+  it("computes fixed, Orthodox Easter and Eid holidays for an Ethiopian year", () => {
+    const keys2016 = ethiopianPublicHolidayKeys(2016);
+    expect(keys2016.has("2016-01-01")).toBe(true);  // Enkutatash
+    expect(keys2016.has("2016-02-11")).toBe(true);  // Timkat
+    expect(keys2016.has("2016-04-29")).toBe(true);  // Genna
+    expect(keys2016.has("2016-08-02")).toBe(true);  // Eid al-Fitr (10 Apr 2024 G.C.)
+    expect(keys2016.has("2016-08-27")).toBe(true);  // Orthodox Easter (5 May 2024 G.C.)
+    expect(keys2016.has("2016-10-10")).toBe(true);  // Eid al-Adha (tabular calendar)
+    const keys2017 = ethiopianPublicHolidayKeys(2017);
+    expect(keys2017.has("2017-07-22")).toBe(true);  // Eid al-Fitr (30 Mar 2025 G.C.)
+    expect(keys2017.has("2017-08-12")).toBe(true);  // Orthodox Easter (20 Apr 2025 G.C.)
   });
 
   it("clamps an Ethiopian Pagume 6 anniversary to Pagume 5 in a non-leap target year", () => {

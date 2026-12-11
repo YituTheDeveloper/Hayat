@@ -233,8 +233,25 @@ try {
       const expiresEt = addEthiopianYears(earnedEt, 2);
       const expired = compareEthiopianDates(expiresEt, today) <= 0;
       const originalDays = 16 + Math.floor((serviceYear - 1) / 2);
-      const usedDays = !expired && serviceYear === yearsOfService - 1 && index % 5 === 0 ? 2 : 0;
-      const expiredDays = expired ? originalDays : 0;
+      // Realistic usage: most employees consume nearly all of an expired bucket;
+      // only a small remainder expires. Partial and mostly-unused buckets stay rare.
+      const usageRoll = createHash("sha256").update(`hayat-demo-usage:${employee.id}:${serviceYear}`).digest().readUInt32BE(0) % 100;
+      let usedDays = 0;
+      let expiredDays = 0;
+      if (expired) {
+        if (usageRoll < 68) {
+          expiredDays = Math.min(usageRoll % 4, originalDays);
+          usedDays = originalDays - expiredDays;
+        } else if (usageRoll < 88) {
+          usedDays = Math.floor(originalDays * (0.4 + ((usageRoll - 68) % 40) / 100));
+          expiredDays = originalDays - usedDays;
+        } else {
+          usedDays = Math.floor(originalDays * 0.1);
+          expiredDays = originalDays - usedDays;
+        }
+      } else {
+        usedDays = serviceYear === yearsOfService - 1 && index % 5 === 0 ? 2 : 0;
+      }
       const remainingDays = originalDays - usedDays - expiredDays;
       const earnedDate = formatGregorianIso(ethiopianToGregorian(earnedEt));
       const expiresOn = formatGregorianIso(ethiopianToGregorian(expiresEt));
@@ -253,9 +270,13 @@ try {
           "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'ENTITLEMENT',$3,$4,$5,$6,$7)",
           [allocationId, employee.id, originalDays.toFixed(0), "Demo entitlement allocation for workflow testing.", `demo-entitlement:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
         );
-        if (expired) await client.query(
+        if (usedDays > 0) await client.query(
+          "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'DEDUCTION',$3,$4,$5,$6,$7)",
+          [allocationId, employee.id, (-usedDays).toFixed(0), "Synthetic historical leave usage for workflow testing.", `demo-usage:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
+        );
+        if (expiredDays > 0) await client.query(
           "INSERT INTO leave_transactions (allocation_id, employee_id, type, amount_days, reason, idempotency_key, actor_id, metadata) VALUES ($1,$2,'EXPIRATION',$3,$4,$5,$6,$7)",
-          [allocationId, employee.id, (-originalDays).toFixed(0), "Demo expired allocation for workflow testing.", `demo-expiration:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
+          [allocationId, employee.id, (-expiredDays).toFixed(0), "Demo expired allocation for workflow testing.", `demo-expiration:${employee.employeeId}:${serviceYear}`, superAdminId, JSON.stringify({ serviceYear, syntheticDemo: true })],
         );
       }
       if (serviceYear === yearsOfService && !expired) currentAllocations.set(employee.id, { id: allocationId, earnedDate, expiresOn, remainingDays });

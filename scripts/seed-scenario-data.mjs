@@ -140,9 +140,25 @@ try {
         const expiresEt = addEthiopianYears(earnedEt, 2);
         const expired = compareEthiopianDates(expiresEt, today) <= 0;
         const originalDays = entitlementForYear(serviceYear);
-        const usedDays = !expired && scenario.used && serviceYear === completedYears ? 2 : 0;
-        const expiredDays = expired ? originalDays : 0;
-        const remainingDays = expired ? 0 : originalDays - usedDays;
+        // Realistic usage: expired buckets are mostly consumed; only a small remainder expires.
+        const usageRoll = createHash("sha256").update(`hayat-scenario-usage:${employeeId}:${serviceYear}`).digest().readUInt32BE(0) % 100;
+        let usedDays = 0;
+        let expiredDays = 0;
+        if (expired) {
+          if (usageRoll < 68) {
+            expiredDays = Math.min(usageRoll % 4, originalDays);
+            usedDays = originalDays - expiredDays;
+          } else if (usageRoll < 88) {
+            usedDays = Math.floor(originalDays * (0.4 + ((usageRoll - 68) % 40) / 100));
+            expiredDays = originalDays - usedDays;
+          } else {
+            usedDays = Math.floor(originalDays * 0.1);
+            expiredDays = originalDays - usedDays;
+          }
+        } else {
+          usedDays = scenario.used && serviceYear === completedYears ? 2 : 0;
+        }
+        const remainingDays = originalDays - usedDays - expiredDays;
         const earnedDate = formatGregorianIso(ethiopianToGregorian(earnedEt));
         const expiresOn = formatGregorianIso(ethiopianToGregorian(expiresEt));
         const allocation = await client.query(

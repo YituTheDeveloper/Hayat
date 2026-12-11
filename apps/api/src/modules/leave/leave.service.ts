@@ -2,11 +2,11 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException 
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import {
-  auditLogs, departments, employees, leaveAllocations, leaveHolidays, leavePolicies,
+  auditLogs, departments, employees, leaveAllocations, leaveDeductions, leaveHolidays, leavePolicies,
   leaveRequestApprovals, leaveRequests, leaveReservations, leaveTransactions, notifications, users,
 } from "@hayat/database";
-import { allocateFifoReservations, computeLeaveBucketStatus, countWorkingDays, type ActorContext } from "@hayat/shared";
-import { addEthiopianDays, addEthiopianYears, compareEthiopianDates, ethiopianToGregorian, formatGregorianIso, isExpiredOn, todayInAddisAbaba } from "@hayat/ethiopian-calendar";
+import { allocateFifoReservations, computeLeaveBucketStatus, countWorkingDays, ethiopianPublicHolidayKeysForRange, type ActorContext } from "@hayat/shared";
+import { addEthiopianDays, addEthiopianYears, compareEthiopianDates, ethiopianToGregorian, ethiopianToJdn, formatGregorianIso, isExpiredOn, todayInAddisAbaba, type EthiopianDate } from "@hayat/ethiopian-calendar";
 import { DatabaseService } from "../../database/database.module.js";
 import { parseEthiopianDate } from "../../common/ethiopian-date.js";
 import type { AdjustLeaveAllocationDto, CancelLeaveRequestDto, CreateLeaveRequestDto, ReviewLeaveRequestDto } from "./leave.dto.js";
@@ -80,10 +80,8 @@ export class LeaveService {
     if (!employee) throw new BadRequestException("Only active employees can request leave.");
     const [policy] = await this.database.db.select().from(leavePolicies).where(eq(leavePolicies.active, true)).limit(1);
     const approvalStages = policy?.approvalStages ?? ["DEPARTMENT", "HR", "FINAL"];
-    const restDays = new Set(policy?.weeklyRestDays ?? [0, 6]);
-    const holidayRows = await this.database.db.select({ etYear: leaveHolidays.etYear, etMonth: leaveHolidays.etMonth, etDay: leaveHolidays.etDay })
-      .from(leaveHolidays).where(and(eq(leaveHolidays.active, true), gte(leaveHolidays.date, formatGregorianIso(ethiopianToGregorian(start))), lte(leaveHolidays.date, formatGregorianIso(ethiopianToGregorian(end)))));
-    const holidayKeys = new Set(holidayRows.map((row) => `${row.etYear}-${String(row.etMonth).padStart(2, "0")}-${String(row.etDay).padStart(2, "0")}`));
+    const restDays = new Set(policy?.weeklyRestDays ?? [0]);
+    const holidayKeys = await this.holidayKeysForRange(start, end);
     const requestedDays = countWorkingDays(start, end, restDays, holidayKeys);
     if (requestedDays <= 0) throw new BadRequestException("The selected date range contains no working days.");
     return {
@@ -97,6 +95,18 @@ export class LeaveService {
       approvalStages,
       requestedDays,
     };
+  }
+
+  private async holidayKeysForRange(start: EthiopianDate, end: EthiopianDate) {
+    const holidayRows = await this.database.db.select({ etYear: leaveHolidays.etYear, etMonth: leaveHolidays.etMonth, etDay: leaveHolidays.etDay })
+      .from(leaveHolidays).where(and(
+        eq(leaveHolidays.active, true),
+        gte(leaveHolidays.date, formatGregorianIso(ethiopianToGregorian(start))),
+        lte(leaveHolidays.date, formatGregorianIso(ethiopianToGregorian(end))),
+      ));
+    const keys = new Set(holidayRows.map((row) => `${row.etYear}-${String(row.etMonth).padStart(2, "0")}-${String(row.etDay).padStart(2, "0")}`));
+    for (const key of ethiopianPublicHolidayKeysForRange(start, end)) keys.add(key);
+    return keys;
   }
 
   async preview(input: CreateLeaveRequestDto, actor: ActorContext) {
@@ -240,11 +250,38 @@ export class LeaveService {
     if (!employee) throw new NotFoundException("Employee not found.");
     if (actor.role === "DEPARTMENT_HEAD" && employee.departmentId !== actor.departmentId) throw new ForbiddenException();
     const todayEt = todayInAddisAbaba();
+    const [policy] = await this.database.db.select().from(leavePolicies).where(eq(leavePolicies.active, true)).limit(1);
+    const restDays = new Set<number>(policy?.weeklyRestDays ?? [0]);
     const allocations = await this.database.db.select({
       allocation: leaveAllocations,
       reservedDays: sql<string>`coalesce(sum(case when ${leaveReservations.status} = 'RESERVED' then ${leaveReservations.days} else 0 end), 0)`,
     }).from(leaveAllocations).leftJoin(leaveReservations, eq(leaveReservations.allocationId, leaveAllocations.id))
       .where(eq(leaveAllocations.employeeId, target)).groupBy(leaveAllocations.id).orderBy(asc(leaveAllocations.earnedDate));
+    const closedDaysByAllocation = new Map<string, number>();
+    const deductionRows = await this.database.db.select({
+      allocationId: leaveDeductions.allocationId,
+      days: leaveDeductions.days,
+      reversedDays: leaveDeductions.reversedDays,
+      requestedDays: leaveRequests.requestedDays,
+      startEtYear: leaveRequests.startEtYear,
+      startEtMonth: leaveRequests.startEtMonth,
+      startEtDay: leaveRequests.startEtDay,
+      returnEtYear: leaveRequests.returnEtYear,
+      returnEtMonth: leaveRequests.returnEtMonth,
+      returnEtDay: leaveRequests.returnEtDay,
+    }).from(leaveDeductions).innerJoin(leaveRequests, eq(leaveDeductions.requestId, leaveRequests.id))
+      .where(eq(leaveRequests.employeeId, target));
+    for (const row of deductionRows) {
+      const netDays = row.days - row.reversedDays;
+      if (netDays <= 0 || row.requestedDays <= 0) continue;
+      const start: EthiopianDate = { year: row.startEtYear, month: row.startEtMonth, day: row.startEtDay };
+      const end = addEthiopianDays({ year: row.returnEtYear, month: row.returnEtMonth, day: row.returnEtDay }, -1);
+      const holidayKeys = await this.holidayKeysForRange(start, end);
+      const closedDays = (ethiopianToJdn(end) - ethiopianToJdn(start) + 1) - countWorkingDays(start, end, restDays, holidayKeys);
+      if (closedDays <= 0) continue;
+      const share = closedDays * (netDays / row.requestedDays);
+      closedDaysByAllocation.set(row.allocationId, (closedDaysByAllocation.get(row.allocationId) ?? 0) + share);
+    }
     const enriched = allocations.map((row) => {
       const availableFromEt = { year: row.allocation.earnedEtYear, month: row.allocation.earnedEtMonth, day: row.allocation.earnedEtDay };
       const earningStartEt = addEthiopianYears(availableFromEt, -1);
@@ -270,6 +307,7 @@ export class LeaveService {
         earningStartEtMonth: earningStartEt.month,
         earningStartEtDay: earningStartEt.day,
         reservedDays: row.reservedDays,
+        closedDays: Math.round(closedDaysByAllocation.get(row.allocation.id) ?? 0),
         expiredDays: effectiveExpired,
         remainingDays: effectiveRemaining,
         availableDays,
