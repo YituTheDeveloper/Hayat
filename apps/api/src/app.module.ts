@@ -17,6 +17,7 @@ import { ImportsModule } from "./modules/imports/imports.module.js";
 import { SettingsModule } from "./modules/settings/settings.module.js";
 import { AccountsModule } from "./modules/accounts/accounts.module.js";
 import { PasswordResetsModule } from "./modules/password-resets/password-resets.module.js";
+import { InternalModule } from "./modules/internal/internal.module.js";
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { PasswordResetsModule } from "./modules/password-resets/password-resets.
     SettingsModule,
     AccountsModule,
     PasswordResetsModule,
+    InternalModule,
   ],
   controllers: [HealthController],
   providers: [

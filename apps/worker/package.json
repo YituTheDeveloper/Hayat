@@ -2,6 +2,13 @@
   "name": "@hayat/worker",
   "private": true,
   "type": "module",
+  "exports": {
+    "./worker.service": {
+      "types": "./dist/worker.service.d.ts",
+      "import": "./dist/worker.service.js",
+      "default": "./dist/worker.service.js"
+    }
+  },
   "scripts": {
     "dev": "tsc -p tsconfig.build.json && concurrently -k -n compile,worker \"tsc -p tsconfig.build.json --watch\" \"node --watch dist/main.js\"",
     "build": "tsc -p tsconfig.build.json",
